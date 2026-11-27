@@ -1193,9 +1193,15 @@ def _make_disconnected_client(
     # Forward-namespace this server's resource notifications to downstream clients.
     # A persistent connection is one shared upstream session serving all chats, so
     # updates broadcast (target=None); see mcp_combiner.notifications.
+    from mcp_combiner import asks
     from mcp_combiner.notifications import attach_resource_forwarding
 
-    client = Client(transport, auth=auth, mode=client_mode(name))
+    client = Client(
+        transport,
+        auth=auth,
+        mode=client_mode(name),
+        **asks.client_kwargs(era_of(name) == "2026"),
+    )
     use_tolerant_session(client, name)
     attach_resource_forwarding(client, name)
     return client

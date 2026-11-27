@@ -110,7 +110,14 @@ def _create_server_proxy(config: CombinerConfig, name: str, srv: ServerConfig) -
         # wrap it to re-attach point-of-use, then pass it via the PUBLIC
         # FastMCPProxy(client_factory=…) — no reach into the built proxy.
         # Broadcast (shared upstream, no per-chat).
-        client = Client(build_http_transport(srv), auth=auth, mode=client_mode(name))
+        from mcp_combiner import asks, upstream_era
+
+        client = Client(
+            build_http_transport(srv),
+            auth=auth,
+            mode=client_mode(name),
+            **asks.client_kwargs(upstream_era.era_of(name) == "2026"),
+        )
         factory = forwarding_factory(_create_client_factory(client), name, per_chat=False)
         return FastMCPProxy(client_factory=factory, name=name, provider_error_strategy=PROXY_ERRORS)
 

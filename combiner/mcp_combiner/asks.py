@@ -31,7 +31,7 @@ import logging
 import os
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, TypeVar
 
 import mcp.types as mt
@@ -348,3 +348,160 @@ async def drive_upstream_asks(
     finally:
         set_continuation(params, None, None)
     return result
+
+
+# ── fastmcp's driver: callbacks on the upstream client ─────────────
+#
+# fastmcp >= 4.2.6 answers a 2026 upstream's InputRequiredResult inside the
+# proxy when the client is handshake-era: it runs each embedded question
+# through the upstream client's elicitation / sampling / roots callbacks and
+# repeats the request with the answers (design 01M8FM27AJ). The callbacks below
+# run inside the client's request (fastmcp calls them in the calling task),
+# put the question to that client live, and keep the combiner's rules:
+# an accepted URL asked again in the same request is re-polled rather than
+# re-asked, for up to url_ask_wait(), then -32042; at most MAX_INPUT_ROUNDS
+# questions per request.
+
+#: fastmcp's own round cap on the upstream clients: high, so URL re-polling
+#: isn't cut short (the combiner's own limits apply in front_ask).
+CLIENT_MAX_ROUNDS = 10_000
+
+
+@dataclass
+class _FrontAsks:
+    """What one client request has been asked so far."""
+
+    accepted: dict[str, str] = field(default_factory=dict)  # url -> elicitation id
+    messages: dict[str, str] = field(default_factory=dict)
+    rounds: int = 0
+    deadline: float | None = None
+    delay: float = 0.5
+    timed_out: UrlElicitationRequiredError | None = None
+
+
+_front: dict[tuple[str, str], _FrontAsks] = {}
+
+
+def _front_key(fctx: Context) -> tuple[str, str]:
+    return (str(fctx.session_id), str(fctx.request_id))
+
+
+def _front_state(fctx: Context) -> _FrontAsks:
+    key = _front_key(fctx)
+    st = _front.get(key)
+    if st is None:
+        if len(_front) > 1000:  # requests that never reached end_front
+            _front.pop(next(iter(_front)))
+        st = _FrontAsks()
+        _front[key] = st
+    return st
+
+
+def end_front(fctx: Context | None) -> None:
+    """The client request finished: forget what it was asked."""
+    if fctx is not None:
+        try:
+            _front.pop(_front_key(fctx), None)
+        except Exception:  # noqa: BLE001 — no request context
+            pass
+
+
+def take_url_timeout(fctx: Context | None) -> UrlElicitationRequiredError | None:
+    """The -32042 to hand the client when a URL step ran out of time in this
+    request (the callback can only fail the upstream round; the middleware
+    turns this into the client's error)."""
+    if fctx is None:
+        return None
+    try:
+        st = _front.get(_front_key(fctx))
+    except Exception:  # noqa: BLE001
+        return None
+    return st.timed_out if st is not None else None
+
+
+def _current_front() -> Context:
+    from fastmcp.server.dependencies import get_context
+
+    try:
+        return get_context()
+    except RuntimeError as e:
+        raise ToolError("The upstream asked for input outside any client request") from e
+
+
+async def front_ask(request: mt.InputRequest) -> mt.InputResponse:
+    """Put one upstream question to the client of the current request."""
+    fctx = _current_front()
+    st = _front_state(fctx)
+    url = _url_of(request)
+    if url is not None and url in st.accepted:
+        # The user agreed to open it and the step isn't done: poll, don't re-ask.
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        if st.deadline is None:
+            st.deadline = now + url_ask_wait()
+        if now >= st.deadline:
+            st.timed_out = UrlElicitationRequiredError(
+                [
+                    mt.ElicitRequestURLParams(
+                        message=st.messages.get(url, ""), url=url, elicitation_id=st.accepted[url]
+                    )
+                ],
+                message="Complete the step in the browser, then call again",
+            )
+            raise ToolError("Still waiting for the step in the browser")
+        await _note_waiting(fctx, url_ask_wait() - (st.deadline - now), url)
+        await asyncio.sleep(min(st.delay, max(0.0, st.deadline - now)))
+        st.delay = min(st.delay * 2, 10.0)
+        return mt.ElicitResult(action="accept")
+    st.rounds += 1
+    if st.rounds > MAX_INPUT_ROUNDS:
+        raise ToolError(f"The upstream asked for input more than {MAX_INPUT_ROUNDS} times")
+    st.deadline, st.delay = None, 0.5
+    eid = uuid.uuid4().hex if url is not None else None
+    response = await ask_live(fctx, request, elicitation_id=eid)
+    if url is not None and eid is not None and isinstance(response, mt.ElicitResult):
+        if response.action == "accept" and isinstance(request, mt.ElicitRequest):
+            st.accepted[url] = eid
+            st.messages[url] = request.params.message
+    return response
+
+
+async def front_elicitation_handler(
+    message: str, response_type: type, params: mt.ElicitRequestParams, context: Any
+) -> mt.ElicitResult:
+    answer = await front_ask(mt.ElicitRequest(params=params))
+    if not isinstance(answer, mt.ElicitResult):
+        raise ToolError("The client answered an elicitation with something else")
+    return answer
+
+
+async def front_sampling_handler(
+    messages: list[mt.SamplingMessage], params: mt.CreateMessageRequestParams, context: Any
+) -> mt.CreateMessageResult | mt.CreateMessageResultWithTools:
+    answer = await front_ask(mt.CreateMessageRequest(params=params))
+    if not isinstance(answer, mt.CreateMessageResult | mt.CreateMessageResultWithTools):
+        raise ToolError("The client answered a sampling request with something else")
+    return answer
+
+
+async def front_roots_handler(context: Any) -> list[mt.Root]:
+    answer = await front_ask(mt.ListRootsRequest())
+    if not isinstance(answer, mt.ListRootsResult):
+        raise ToolError("The client answered a roots request with something else")
+    return list(answer.roots)
+
+
+def client_kwargs(modern: bool) -> dict[str, Any]:
+    """Extra ``fastmcp.Client`` arguments for a plain upstream client: the
+    callbacks above for a 2026 upstream (fastmcp only calls them inside a
+    client's request, so they reach the right chat). A handshake upstream on a
+    shared client gets none: a server-initiated request there can't be matched
+    to a chat, so elicitation isn't advertised to it."""
+    if not modern:
+        return {}
+    return {
+        "elicitation_handler": front_elicitation_handler,
+        "sampling_handler": front_sampling_handler,
+        "roots": front_roots_handler,
+        "input_required_max_rounds": CLIENT_MAX_ROUNDS,
+    }

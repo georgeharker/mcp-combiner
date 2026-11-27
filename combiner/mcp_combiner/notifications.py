@@ -261,6 +261,13 @@ def attach_resource_forwarding(
         kwargs["message_handler"] = _ResourceNotifyHandler(
             server_name, target=target, target_token=target_token
         )
+        # fastmcp >= 4.2.6 re-binds a ProxyClient's default handlers on every
+        # connect (_mirror_front_capabilities -> _bind_restoring_handlers),
+        # which would put its own message handler back over ours. Ours replaces
+        # that default, so take it off the list fastmcp re-binds.
+        keys = getattr(client, "_proxy_restoring_handler_keys", None)
+        if isinstance(keys, set):
+            keys.discard("message_handler")
     except Exception:
         logger.warning(
             "Failed to attach resource forwarding for '%s' (FastMCP internals "

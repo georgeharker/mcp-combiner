@@ -448,7 +448,18 @@ class ToolProcessingMiddleware(Middleware):
         """
         fctx = context.fastmcp_context
         if not _is_2026_request(fctx) or fctx is None:
-            return await self._call_tool(context, call_next, asks.Continuation("first"))
+            # fastmcp answers a 2026 upstream's questions inside the proxy via
+            # the asks.front_* callbacks; a URL step that ran out of time there
+            # reaches this client as -32042.
+            try:
+                return await self._call_tool(context, call_next, asks.Continuation("first"))
+            except Exception:
+                timed_out = asks.take_url_timeout(fctx)
+                if timed_out is not None:
+                    raise _for_client(timed_out, fctx) from None
+                raise
+            finally:
+                asks.end_front(fctx)
         cont = asks.classify(fctx.request_state)
         server = _server_of_tool(str(context.message.name if context.message else ""))
         if cont.kind in ("up", "redo") and not cont.owned_by(server):
@@ -1073,8 +1084,16 @@ async def _bridge_asks(
     if server is None or fctx is None:
         return await call_next(context)
     if not _is_2026_request(fctx):
-        result = await call_next(context)
-        return await asks.drive_upstream_asks(fctx, result, lambda: call_next(context))
+        try:
+            result = await call_next(context)
+            return await asks.drive_upstream_asks(fctx, result, lambda: call_next(context))
+        except Exception:
+            timed_out = asks.take_url_timeout(fctx)
+            if timed_out is not None:
+                raise _for_client(timed_out, fctx) from None
+            raise
+        finally:
+            asks.end_front(fctx)
     cont = asks.classify(fctx.request_state)
     if cont.kind in ("up", "redo") and not cont.owned_by(server):
         raise ToolError("This answer belongs to a different request. Make the request again.")
