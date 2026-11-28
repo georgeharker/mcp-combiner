@@ -492,6 +492,12 @@ class MockServer:
         # (combiner__server_instructions tests).
         self.mcp = FastMCP(name, instructions=os.environ.get("MOCK_SERVER_INSTRUCTIONS") or None)
         self.mcp.add_middleware(_SessionTrackingMiddleware(self.state))
+        # MOCK_SKILLS_DIR: a directory of skills it serves (skills sync tests).
+        skills_dir = os.environ.get("MOCK_SKILLS_DIR")
+        if skills_dir:
+            from fastmcp.skills.provider import SkillsDirectoryProvider
+
+            self.mcp.add_provider(SkillsDirectoryProvider([Path(skills_dir)]))
         self._tools: dict[str, MockTool] = {}
         # Optional OAuth authorization-server capability (additive; only the
         # extra .well-known / register / authorize / token routes are added —
