@@ -66,8 +66,9 @@ def capture(
     """A :class:`Front` for the request *fctx* is serving (inside the request)."""
     try:
         rc = fctx.request_context
-        meta = rc._srctx.meta if rc is not None else None
-        progress = meta.get("progress_token") if isinstance(meta, dict) else None
+        # fastmcp's public ``meta`` is the request's raw ``_meta`` block.
+        meta = rc.meta if rc is not None else None
+        progress = meta.get("progressToken") if isinstance(meta, dict) else None
         return Front(
             server=server,
             session=fctx.session,
