@@ -205,7 +205,7 @@ def _create_isolated_proxy(config: CombinerConfig, name: str, srv: ServerConfig)
     ):
         mgr = RUNTIME.conn_manager
         shared_auth = mgr.get_auth(name)
-        oauth_stateful: TokenKeyedStatefulClient[Any] = (
+        oauth_stateful: TokenKeyedStatefulClient = (
             TokenKeyedStatefulClient(transport, auth=shared_auth, server_name=name)
             if shared_auth is not None
             else TokenKeyedStatefulClient(transport, server_name=name)
@@ -251,7 +251,7 @@ def _create_isolated_proxy(config: CombinerConfig, name: str, srv: ServerConfig)
         public_url=config.oauth.public_url,
         prompt=config.oauth.prompt,
     )
-    stateful: TokenKeyedStatefulClient[Any] = (
+    stateful: TokenKeyedStatefulClient = (
         TokenKeyedStatefulClient(transport, auth=auth, server_name=name)
         if auth is not None
         else TokenKeyedStatefulClient(transport, server_name=name)

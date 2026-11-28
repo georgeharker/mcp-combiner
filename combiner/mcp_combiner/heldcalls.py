@@ -34,38 +34,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from fastmcp.client.elicitation import create_elicitation_callback
-from fastmcp.client.roots import RootsList, create_roots_callback
-from fastmcp.client.sampling import create_sampling_callback
 from fastmcp.exceptions import ToolError
-from fastmcp.server.dependencies import get_context
-from fastmcp.server.providers.proxy import (
-    ProxyClient,
-    _make_restoring_handler,
-    default_proxy_elicitation_handler,
-    default_proxy_roots_handler,
-    default_proxy_sampling_handler,
-)
 from fastmcp.tools.base import InputRequiredToolResult
 from mcp.types import (
-    CreateMessageRequest,
-    CreateMessageRequestParams,
-    CreateMessageResult,
-    CreateMessageResultWithTools,
-    ElicitRequest,
-    ElicitRequestFormParams,
-    ElicitRequestParams,
-    ElicitRequestURLParams,
-    ElicitResult,
     InputRequest,
     InputRequiredResult,
     InputResponse,
     InputResponses,
-    ListRootsRequest,
-    ListRootsResult,
-    SamplingMessage,
 )
-from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 logger = logging.getLogger("mcp-combiner")
 
@@ -239,62 +215,6 @@ async def _park(held: HeldCall, kind: str, request: InputRequest) -> InputRespon
         return None
 
 
-async def bridged_elicitation_handler(
-    message: str,
-    response_type: type,
-    params: ElicitRequestParams,
-    context: Any,
-) -> ElicitResult:
-    """The proxy client's elicitation handler (with the downstream request's
-    context restored): 2026-era requests park the question on their held call;
-    handshake-era requests forward it live, as fastmcp does by default."""
-    held = _held_for_current_request()
-    if held is None:
-        return await default_proxy_elicitation_handler(message, response_type, params, context)
-    if isinstance(params, ElicitRequestURLParams):
-        # 2026 URL asks carry no elicitationId: the upstream's stays here.
-        request = ElicitRequest(params=ElicitRequestURLParams(message=message, url=params.url))
-    else:
-        request = ElicitRequest(
-            params=ElicitRequestFormParams(
-                message=message, requested_schema=params.requested_schema
-            )
-        )
-    answer = await _park(held, "elicit", request)
-    # Unanswered: tell the upstream the user didn't answer.
-    return answer if isinstance(answer, ElicitResult) else ElicitResult(action="cancel")
-
-
-async def bridged_sampling_handler(
-    messages: list[SamplingMessage],
-    params: CreateMessageRequestParams,
-    context: Any,
-) -> CreateMessageResult | CreateMessageResultWithTools:
-    """The proxy client's sampling handler: parked on a 2026-era request's
-    held call, forwarded live otherwise."""
-    held = _held_for_current_request()
-    if held is None:
-        return await default_proxy_sampling_handler(messages, params, context)
-    answer = await _park(held, "sample", CreateMessageRequest(params=params))
-    if isinstance(answer, (CreateMessageResult, CreateMessageResultWithTools)):
-        return answer
-    # create_sampling_callback turns this into an error for the upstream.
-    raise RuntimeError("The client did not answer the sampling request")
-
-
-async def bridged_roots_handler(context: Any) -> RootsList:
-    """The proxy client's roots handler: parked on a 2026-era request's held
-    call, forwarded live otherwise."""
-    held = _held_for_current_request()
-    if held is None:
-        return await default_proxy_roots_handler(context)
-    answer = await _park(held, "roots", ListRootsRequest())
-    if isinstance(answer, ListRootsResult):
-        roots: RootsList = list(answer.roots)
-        return roots
-    raise RuntimeError("The client did not answer the roots request")
-
-
 def held_for(token: str | None, request_id: object) -> HeldCall | None:
     """The held call for a 2026 client's request, by chat token and request id."""
     return _by_origin.get((token or None, str(request_id)))
@@ -303,45 +223,3 @@ def held_for(token: str | None, request_id: object) -> HeldCall | None:
 async def park(held: HeldCall, kind: str, request: InputRequest) -> InputResponse | None:
     """Hand *request* to *held*'s client (see :func:`_park`)."""
     return await _park(held, kind, request)
-
-
-def _held_for_current_request() -> HeldCall | None:
-    try:
-        rc = get_context().request_context
-    except Exception:
-        return None
-    if rc is None or rc.protocol_version not in MODERN_PROTOCOL_VERSIONS:
-        return None
-    if rc.request_id is None:
-        return None
-    token = rc.request.headers.get(_TOKEN_HEADER) if rc.request is not None else None
-    return _by_origin.get((token or None, str(rc.request_id)))
-
-
-def bind_bridged_asks(client: ProxyClient[Any]) -> None:
-    """Route *client*'s upstream elicitation, sampling and roots requests
-    through the bridged handlers above.
-
-    Only for the ones fastmcp installed its own default forwarding handler for
-    (a caller that passed an explicit handler keeps it). Call after
-    construction AND from ``_bind_restoring_handlers`` overrides, since a
-    per-chat ``Client.new()`` clone rebinds the defaults.
-    """
-    keys = client._proxy_restoring_handler_keys
-    rc_ref = client._proxy_rc_ref
-    if "elicitation_handler" in keys:
-        client._session_kwargs["elicitation_callback"] = create_elicitation_callback(
-            _make_restoring_handler(bridged_elicitation_handler, rc_ref)
-        )
-    if "sampling_handler" in keys:
-        client._session_kwargs["sampling_callback"] = create_sampling_callback(
-            _make_restoring_handler(bridged_sampling_handler, rc_ref)
-        )
-    if "roots" in keys:
-        client._session_kwargs["list_roots_callback"] = create_roots_callback(
-            _make_restoring_handler(bridged_roots_handler, rc_ref)
-        )
-
-
-#: The pre-0.25 name (elicitation was the only ask held calls carried).
-bind_bridged_elicitation = bind_bridged_asks

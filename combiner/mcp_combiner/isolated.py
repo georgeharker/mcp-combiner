@@ -71,11 +71,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, Protocol, cast
 import httpx2
 from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
-from fastmcp.client.transports.base import ClientTransportT
 from fastmcp.server.dependencies import get_context, get_http_headers
-from fastmcp.server.providers.proxy import StatefulProxyClient
 
-from mcp_combiner.heldcalls import bind_bridged_asks
 from mcp_combiner.resume_transport import ResumableStreamableHttpTransport
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE, downstream_connection
 
@@ -718,42 +715,66 @@ def _in_request() -> bool:
     return True
 
 
-class TokenKeyedStatefulClient(StatefulProxyClient[ClientTransportT]):
-    """``StatefulProxyClient`` whose per-chat cache is keyed by chat token.
+class TokenKeyedStatefulClient:
+    """Per-chat upstream sessions for an HTTP server, keyed by chat token, on
+    clients the combiner builds itself (mcp_combiner.upstream_clients; spike,
+    option B).
 
     Tokened requests resolve their upstream client through ``REGISTRY`` by
     ``(server, token)`` — surviving downstream session churn — and resume
-    parked upstream sessions via a seeded transport. Tokenless requests fall
-    through to the inherited per-``Connection`` cache with its
-    disconnect-on-exit lifecycle.
+    parked upstream sessions via a seeded transport. Each chat's client is a
+    plain ``fastmcp.Client`` with its handlers routed to that chat
+    (mcp_combiner.fronts), pinned connected so its upstream session outlives
+    the proxy's per-call contexts, until the registry parks or closes it.
+    Tokenless chats share one persistent client (never isolated).
 
-    ``acquire_stateful`` (async, so the parked-resume probe can await) is the
-    factory to hand to the proxy; ``new_stateful`` remains the sync
-    tokenless fallback.
+    ``acquire_stateful`` is the factory to hand to the proxy.
     """
 
-    def __init__(self, *args: Any, server_name: str, **kwargs: Any) -> None:
-        kwargs.setdefault("mode", CLIENT_CONNECT_MODE)
-        super().__init__(*args, **kwargs)
-        self._server_name = server_name
-        bind_bridged_asks(self)
+    def __init__(
+        self,
+        transport: Any,
+        *,
+        server_name: str,
+        auth: Any = None,
+        mode: str = CLIENT_CONNECT_MODE,
+    ) -> None:
+        from mcp_combiner import upstream_clients
 
-    def _bind_restoring_handlers(self) -> None:
-        super()._bind_restoring_handlers()
-        bind_bridged_asks(self)  # per-chat clones rebind fastmcp's defaults
+        self.transport = transport
+        self._server_name = server_name
+        self._auth = auth
+        self._mode = mode
+        self._shared = upstream_clients.PersistentClient(server_name, lambda: self._client())
+
+    def _client(self, token: str | None = None, target: Any = None, **extra: Any) -> Client[Any]:
+        """A client with a PRIVATE copy of the transport wrapper: each connect
+        writes the wrapper's get_session_id callback, so a shared wrapper can't
+        answer "which upstream session is THIS chat's" under concurrency."""
+        from mcp_combiner import upstream_clients
+
+        if self._auth is not None:
+            extra["auth"] = self._auth
+        return upstream_clients.build(
+            self._server_name,
+            copy.copy(self.transport),
+            mode=self._mode,
+            token=token,
+            target=target,
+            **extra,
+        )
 
     async def acquire_stateful(self) -> Client[Any]:
+        from mcp_combiner import upstream_clients
+
         token = _request_group_key()
         if token is None:
             if not _in_request():
-                # OUT of any request — the startup/re-probe tools/list.
-                # ``new_stateful`` needs a request context and would raise
-                # (which fastmcp's server layer turns into an EMPTY list, so
-                # the prime read "answered empty" on every start). Serve the
-                # probe with a throwaway clone: the proxy's list opens and
-                # closes it, and no chat's session is touched.
-                return self._new_per_chat()
-            return super().new_stateful()
+                # OUT of any request — the startup/re-probe tools/list: a
+                # throwaway client the proxy's list opens and closes; no chat's
+                # session is touched.
+                return self._client()
+            return await self._shared()
 
         session = _request_connection()
 
@@ -763,7 +784,7 @@ class TokenKeyedStatefulClient(StatefulProxyClient[ClientTransportT]):
 
         parked = REGISTRY.pop_parked(self._server_name, token)
         if isinstance(parked, ParkedSession):
-            client = await self._try_resume(parked)
+            client = await self._try_resume(parked, token, session)
             if client is not None:
                 REGISTRY.register(self._server_name, token, client, session)
                 logger.info(
@@ -783,42 +804,41 @@ class TokenKeyedStatefulClient(StatefulProxyClient[ClientTransportT]):
             )
             await parked.release(REGISTRY, (self._server_name, token))
 
-        proxy_client = self._new_per_chat()
-        REGISTRY.register(self._server_name, token, proxy_client, session)
-        return proxy_client
+        client = self._client(token, session)
+        # Registered before the pin's await: a racing acquire for this chat
+        # gets this client (its own context then nests in the same connect).
+        REGISTRY.register(self._server_name, token, client, session)
+        try:
+            await upstream_clients.pin(client)
+        except BaseException:
+            REGISTRY.live.pop((self._server_name, token), None)
+            with contextlib.suppress(Exception):
+                await _close_client(client)
+            raise
+        return client
 
-    def _new_per_chat(self) -> Client[Any]:
-        """A fresh per-chat clone with its own transport wrapper.
-
-        Client.new() is a shallow copy sharing one transport wrapper object;
-        each connect overwrites the wrapper's get_session_id callback, so a
-        shared wrapper cannot answer "which upstream session is THIS chat's"
-        under concurrency. Give every per-chat client a private wrapper.
-        """
-        proxy_client = self.new()
-        proxy_client.transport = copy.copy(proxy_client.transport)
-        return proxy_client
-
-    async def _try_resume(self, parked: ParkedSession) -> Client[Any] | None:
+    async def _try_resume(
+        self, parked: ParkedSession, token: str, session: Any
+    ) -> Client[Any] | None:
         """Reattach to a parked upstream session; None means fall back fresh.
 
         The probe is one ping on the seeded connection: an expired/unknown id
         fails loudly (the server 404s) instead of silently minting a session,
         so a dead entry costs one round-trip and the caller builds fresh.
         """
+        from mcp_combiner import upstream_clients
+
         if not isinstance(self.transport, ResumableStreamableHttpTransport):
             return None
-        client = self._new_per_chat()
+        client = self._client(token, session, auto_initialize=False)
         transport = client.transport
         if not isinstance(transport, ResumableStreamableHttpTransport):  # pragma: no cover
-            # _new_per_chat copies the wrapper; it cannot change kind.
-            raise RuntimeError("resumable transport did not survive the clone")
+            raise RuntimeError("resumable transport did not survive the copy")
         transport.resume_session_id = parked.session_id
         transport.resume_protocol_version = parked.protocol_version
-        client.auto_initialize = False
         try:
-            async with client:
-                await client.ping()
+            await upstream_clients.pin(client)
+            await client.ping()
         except Exception as exc:
             logger.info(
                 "isolated: resume of %s session %s… failed (%s) — starting fresh",
@@ -830,8 +850,7 @@ class TokenKeyedStatefulClient(StatefulProxyClient[ClientTransportT]):
             with contextlib.suppress(Exception):
                 await client._disconnect(force=True)
             return None
-        # A StatefulProxyClient clone stays connected after the context exits,
-        # so the probed connection is the chat's live upstream session.
+        # Pinned: the probed connection is the chat's live upstream session.
         return client
 
 
