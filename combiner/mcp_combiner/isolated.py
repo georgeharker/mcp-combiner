@@ -835,29 +835,28 @@ class TokenKeyedStatefulClient(StatefulProxyClient[ClientTransportT]):
         return client
 
 
-class TokenKeyedStdioClient(StatefulProxyClient[StdioTransport]):
+class TokenKeyedStdioClient:
     """Per-chat stdio SUBPROCESS isolation — the stdio analog of
-    ``TokenKeyedStatefulClient``.
+    ``TokenKeyedStatefulClient``, on clients the combiner builds itself
+    (mcp_combiner.upstream_clients; spike, option B).
 
     A stdio subprocess IS the per-chat session: there are no transport-level
     session ids to park/resume, so the lifecycle collapses onto registry
     tiers that keep or terminate the child. Tokened requests resolve their
     upstream client through ``REGISTRY`` by ``(server, token)`` — the same
-    subprocess for the same chat, a fresh one per new chat. Grace expiry
-    leaves the child running (its in-memory state preserved — the direct
-    analog of keeping an HTTP server-side session alive); ttl expiry
-    terminates it; a token re-appearing inside the window reattaches to the
-    still-running process.
+    subprocess for the same chat, a fresh one per new chat. Each chat's
+    client is a plain ``fastmcp.Client`` with its handlers routed to that
+    chat (mcp_combiner.fronts); its keep-alive ``StdioTransport`` keeps the
+    child and its session across calls until the registry closes it. Grace
+    expiry leaves the child running; ttl expiry terminates it; a token
+    re-appearing inside the window reattaches to it.
 
-    Tokenless requests fall through to the inherited per-``Connection``
-    cache over the SHARED base subprocess — the documented
-    supervised/unsupervised asymmetry (tokenless chats are never isolated).
+    Tokenless requests share one persistent client (the documented
+    supervised/unsupervised asymmetry: tokenless chats are never isolated).
 
-    A child that crashes mid-chat is healed at the chat's next call: the
-    acquire detects the dead child (the same liveness signal fastmcp's stdio
-    transport uses) and respawns a fresh one — in-memory state is lost, only
-    the call that was in flight when the child died errors. The chat needs no
-    manual restart.
+    A child that crashes mid-chat: the call in flight fails, and the
+    transport respawns a fresh child on the chat's next call (fastmcp's
+    keep-alive transport notices the dead session) — in-memory state is lost.
     """
 
     def __init__(
@@ -868,90 +867,53 @@ class TokenKeyedStdioClient(StatefulProxyClient[StdioTransport]):
         args: list[str],
         env: dict[str, str] | None = None,
     ) -> None:
-        super().__init__(
-            StdioTransport(command=command, args=args, env=env), mode=CLIENT_CONNECT_MODE
-        )
+        from mcp_combiner import upstream_clients
+
         self._server_name = server_name
-        bind_bridged_asks(self)
         self._command = command
         self._args = args
         self._env = env
-        # Track the tokenless-fallback BASE subprocess so evict/close_all can
-        # close it too (keep_alive would otherwise orphan it).
-        REGISTRY.register_base(server_name, self)
+        self._shared = upstream_clients.persistent_stdio(
+            server_name, command, args, env, CLIENT_CONNECT_MODE
+        )
+        # The tokenless shared client closes with evict/close_all.
+        REGISTRY.register_base(server_name, cast(Client[Any], self))
+
+    async def close(self) -> None:
+        await self._shared.close()
+
+    def _transport(self, *, keep_alive: bool = True) -> StdioTransport:
+        return StdioTransport(
+            command=self._command, args=self._args, env=self._env, keep_alive=keep_alive
+        )
 
     async def acquire_stateful(self) -> Client[Any]:
+        from mcp_combiner import upstream_clients
+
         token = _request_group_key()
         if token is None:
-            # Two tokenless shapes:
-            #  (a) a tokenless chat in-request — the inherited per-Connection
-            #      machinery keys the SHARED base subprocess;
-            #  (b) OUT of any request context — the startup/prime tools/list.
-            #      ``new_stateful`` needs a server request context and would
-            #      raise, so serve the probe with an EPHEMERAL client
-            #      (keep_alive=False): the proxy's list runs in one context
-            #      and the child dies with it — startup never leaks children.
+            # Out of any request (the startup/prime tools/list): an EPHEMERAL
+            # client whose child dies with the list's context. In a request: the
+            # tokenless shared client.
             if not _in_request():
                 return self._new_stdio_probe()
-            return super().new_stateful()
+            return await self._shared()
 
         session = _request_connection()
-
         entry = REGISTRY.acquire(self._server_name, token, session)
         if entry is not None:
-            if not self._stdio_child_dead(entry.client):
-                return entry.client
-            # The chat's child died (crash/SIGKILL): heal transparently. The
-            # stateful clone's __aexit__ never reconnects, so without this the
-            # registry would keep handing back the dead client forever. The
-            # child IS the chat's session — respawn it with fresh state and
-            # drop the dead entry.
-            logger.warning(
-                "isolated: stdio child for %s (token %s…) died — respawning fresh",
-                self._server_name,
-                token[:8],
-            )
-            # Order matters for the concurrent case (parallel tool calls in
-            # one chat): drop the dead entry, spawn + register the fresh one
-            # with NO await in between — a racing acquire then finds the live
-            # fresh entry instead of spawning a second child (whose registry
-            # entry the first one would overwrite, leaking it: unreachable by
-            # evict AND close_all). Only THEN close the dead child.
-            REGISTRY.live.pop((self._server_name, token), None)
-            healed = self._new_stdio_per_chat()
-            REGISTRY.register(self._server_name, token, healed, session)
-            _defer_close_dead(entry.client, (self._server_name, token), REGISTRY)
-            return healed
+            return entry.client
 
         proc = REGISTRY.pop_parked(self._server_name, token)
         if isinstance(proc, ParkedProc):
-            if self._stdio_child_dead(proc.client):
-                # The parked child died in its sleep — park/forget semantics
-                # collapse to "spawn fresh" (there is nothing left to keep).
-                # Same synchronous heal ordering as the live branch: spawn +
-                # register BEFORE closing the dead child (a racing acquire for
-                # this token finds the fresh entry, not a second spawn).
-                logger.warning(
-                    "isolated: parked stdio process for %s (token %s…) died — respawning fresh",
-                    self._server_name,
-                    token[:8],
-                )
-                healed = self._new_stdio_per_chat()
-                REGISTRY.register(self._server_name, token, healed, session)
-                _defer_close_dead(proc.client, (self._server_name, token), REGISTRY)
-                return healed
-            else:
-                # Same chat again: reattach to its STILL-RUNNING subprocess.
-                REGISTRY.register(self._server_name, token, proc.client, session)
-                logger.info(
-                    "isolated: reused stdio process for %s (token %s…)",
-                    self._server_name,
-                    token[:8],
-                )
-                return proc.client
-        elif proc is not None:
-            # Wrong-kind parked entry for this stdio server (unreachable by
-            # construction) — release loudly, never silently vanish it.
+            # Same chat again: reattach to its still-running subprocess (a
+            # child that died while parked fails its next call, which drops it).
+            REGISTRY.register(self._server_name, token, proc.client, session)
+            logger.info(
+                "isolated: reused stdio process for %s (token %s…)", self._server_name, token[:8]
+            )
+            return proc.client
+        if proc is not None:
             logger.warning(
                 "isolated: wrong-kind parked entry for %s (token %s…) — releasing",
                 self._server_name,
@@ -959,75 +921,28 @@ class TokenKeyedStdioClient(StatefulProxyClient[StdioTransport]):
             )
             await proc.release(REGISTRY, (self._server_name, token))
 
-        client = self._new_stdio_per_chat()
+        client = upstream_clients.build(
+            self._server_name,
+            self._transport(),
+            mode=CLIENT_CONNECT_MODE,
+            token=token,
+            target=session,
+        )
+        # The keep-alive transport holds the child (and its session) across the
+        # proxy's per-call contexts, and respawns a dead child on the next
+        # connect; nothing to pin. Registered synchronously, so a racing acquire
+        # for this chat gets this client instead of spawning a second child.
         REGISTRY.register(self._server_name, token, client, session)
         logger.debug(
-            "isolated: spawned stdio process for %s (token %s…)",
-            self._server_name,
-            token[:8],
+            "isolated: spawned stdio process for %s (token %s…)", self._server_name, token[:8]
         )
         return client
-
-    def _stdio_child_dead(self, client: Client[Any]) -> bool:
-        """Whether this chat's stdio child has died (crash/SIGKILL).
-
-        The stateful clone's ``__aexit__`` does nothing, so its session task
-        is still pending with no live child underneath; the transport knows:
-        a DONE connect task, or dead session streams (a task that was never
-        STARTED is treated as connectable — see the None branch). Uses
-        private fastmcp APIs, read defensively — pinned by a test.
-        """
-        t = getattr(client, "transport", None)
-        if not isinstance(t, StdioTransport):
-            return False
-        # Private fastmcp APIs — read defensively so a fastmcp minor bump that
-        # renames them fails SOFT (treated alive; the next call retries) rather
-        # than taking down every tokened chat acquire.
-        connect_task = getattr(t, "_connect_task", None)
-        if connect_task is None:
-            # Never connected at all — NOT a crash: the machinery connects it
-            # on first use. (A parked entry can be here when its chat detached
-            # mid-connect.) Reattach is correct; connect will spawn the child.
-            return False
-        try:
-            if connect_task.done():
-                return True
-        except AttributeError:
-            return False
-        is_session_dead = getattr(t, "_is_session_dead", None)
-        if is_session_dead is None:
-            return False
-        return bool(is_session_dead())
-
-    def _new_stdio_per_chat(self) -> Client[Any]:
-        """A per-chat client that is a ``StatefulProxyClient`` clone with a
-        PRIVATE ``StdioTransport``.
-
-        Two reasons not to return a plain ``Client``: (1) the stateful
-        machinery keeps the child CONNECTED across the proxy's per-call
-        contexts — a plain client disconnects and re-initializes on every
-        call, which a strict server rejects; (2) the clone carries fastmcp's
-        proxy handlers (log/progress/sampling/roots forwarding) that the HTTP
-        per-chat path gets through the same clone mechanism. Crash note: the
-        acquire detects a dead child and respawns a fresh one — in-memory
-        state is lost; only the call in flight when the child died fails.
-        """
-        client = self.new()  # StatefulProxyClient clone — handlers, config
-        client.transport = StdioTransport(command=self._command, args=self._args, env=self._env)
-        return client
-
-    def _bind_restoring_handlers(self) -> None:
-        super()._bind_restoring_handlers()
-        bind_bridged_asks(self)  # per-chat clones rebind fastmcp's defaults
 
     def _new_stdio_probe(self) -> Client[Any]:
         """An EPHEMERAL client for out-of-context tools/list (startup prime):
         ``keep_alive=False`` so the child dies with the proxy's list context
         instead of lingering for a chat that never calls us."""
-        return Client(
-            StdioTransport(command=self._command, args=self._args, env=self._env, keep_alive=False),
-            mode=CLIENT_CONNECT_MODE,
-        )
+        return Client(self._transport(keep_alive=False), mode=CLIENT_CONNECT_MODE)
 
 
 def _defer_close_dead(client: Client[Any], key: tuple[str, str], registry: Any) -> None:

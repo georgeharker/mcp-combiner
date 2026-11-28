@@ -256,37 +256,23 @@ async def test_tokenless_out_of_context_gets_ephemeral_probe(client_factory: Any
     assert not _pid_alive(pid)
 
 
-async def test_tokenless_in_request_routes_to_inherited_machinery(
+async def test_tokenless_in_request_shares_one_client(
     client_factory: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A tokenless chat IN a request context rides the inherited per-ServerSession
-    machinery and never touches the registry (supervised/unsupervised asymmetry).
-    The parent's ``new_stateful`` is fastmcp's own code (sync; exercised in prod)
-    — stub it and assert OUR routing."""
-    from types import SimpleNamespace
-
-    from fastmcp.server.providers.proxy import StatefulProxyClient
-
+    """A tokenless chat IN a request context shares the server's one
+    persistent client and never touches the registry (supervised/unsupervised
+    asymmetry: tokenless chats are never isolated)."""
     import mcp_combiner.isolated as iso
 
     holder: dict[str, str | None] = {"token": None}
-    stateful = client_factory(holder)
-    monkeypatch.setattr(iso, "get_context", lambda: SimpleNamespace(session=None))
-
-    sentinel = object()
-    calls = {"n": 0}
-
-    def _fake_new_stateful(self: Any) -> Any:  # new_stateful is sync in fastmcp
-        calls["n"] += 1
-        return sentinel
-
-    monkeypatch.setattr(StatefulProxyClient, "new_stateful", _fake_new_stateful)
+    stateful = client_factory(holder, command=sys.executable, args=["-c", PID_SCRIPT])
+    monkeypatch.setattr(iso, "_in_request", lambda: True)
 
     base = await stateful.acquire_stateful()
     again = await stateful.acquire_stateful()
-    assert base is sentinel and again is sentinel
-    assert calls["n"] == 2
+    assert base is again
     assert REGISTRY.live == {}  # tokenless chats never touch the registry
+    await stateful.close()
 
 
 async def test_stdio_children_killed_by_forget_evict_and_close_all(client_factory: Any) -> None:
@@ -473,9 +459,10 @@ async def test_stdio_child_death_is_healed(monkeypatch: pytest.MonkeyPatch) -> N
     while _pid_alive(pid1) and time.monotonic() < deadline:
         await asyncio.sleep(0.1)
 
-    # Next acquire sees the dead child and heals: fresh subprocess, state gone.
+    # The chat's next call heals: its keep-alive transport notices the dead
+    # session and respawns the child (the same client; state gone).
     client_a2: Any = await stateful.acquire_stateful()
-    assert client_a2 is not client_a
+    assert client_a2 is client_a
     async with client_a2:
         pid2 = _tool_int(await client_a2.call_tool("pid", {}))
         assert pid2 != pid1
@@ -573,9 +560,9 @@ async def test_parked_child_death_heals_on_reattach(monkeypatch: pytest.MonkeyPa
     while _pid_alive(pid1) and time.monotonic() < deadline:
         await asyncio.sleep(0.1)
 
-    # Reattach: the dead parked child heals into a fresh one.
+    # Reattach: the dead parked child respawns on the next connect.
     healed: Any = await stateful.acquire_stateful()
-    assert healed is not client_a
+    assert healed is client_a
     async with healed:
         pid2 = _tool_int(await healed.call_tool("pid", {}))
         assert pid2 != pid1
@@ -586,82 +573,4 @@ async def test_parked_child_death_heals_on_reattach(monkeypatch: pytest.MonkeyPa
     while (_pid_alive(pid1) or _pid_alive(pid2)) and time.monotonic() < deadline:
         await asyncio.sleep(0.1)
     assert not _pid_alive(pid1) and not _pid_alive(pid2)
-    REGISTRY.reset()
-
-
-async def test_heal_returns_without_awaiting_the_deferred_close(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Round-9 pin: the heal path must return promptly — the dead child's
-    close runs as a TRACKED background task (no await between register and
-    return; the await-window is where concurrent acquires raced and leaked
-    untracked children). A slow ``_disconnect`` must not slow the acquire,
-    the task must be visible in ``_expedite_tasks``, and ``close_all`` drains
-    it to completion instead of cancelling mid-close."""
-    import asyncio
-    import os
-    import signal
-    import time
-
-    import mcp_combiner.isolated as iso
-
-    REGISTRY.reset()
-    tok = {"token": "tok-a"}
-    stateful = TokenKeyedStdioClient(
-        server_name="counter", command=sys.executable, args=["-c", STATE_PID_SCRIPT]
-    )
-    monkeypatch.setattr(iso, "_request_group_key", lambda: tok["token"])
-
-    client_a: Any = await stateful.acquire_stateful()
-    async with client_a:
-        pid1 = _tool_int(await client_a.call_tool("pid", {}))
-
-    os.kill(pid1, signal.SIGKILL)
-    deadline = time.monotonic() + 5
-    while _pid_alive(pid1) and time.monotonic() < deadline:
-        await asyncio.sleep(0.1)
-
-    close_calls: list[Any] = []
-    finished: list[int] = []
-    real_disconnect = iso.REGISTRY._disconnect
-
-    async def _slow_disconnect(entry: Any, key: Any) -> None:
-        close_calls.append(key)
-        if entry.client is client_a:
-            # Slow ONLY the dead child's close — close_all's own sequential
-            # disconnect of the healed (live) entry must stay instant, so the
-            # drain assertion below can't pass by coincidence.
-            await asyncio.sleep(1.0)
-        await real_disconnect(entry, key)
-        if entry.client is client_a:
-            finished.append(1)  # completed AFTER real_disconnect — marks a REAL drain
-
-    monkeypatch.setattr(iso.REGISTRY, "_disconnect", _slow_disconnect)
-
-    started = time.monotonic()
-    healed: Any = await stateful.acquire_stateful()
-    assert healed.transport is not client_a.transport  # fresh PRIVATE child
-    elapsed = time.monotonic() - started
-    assert elapsed < 0.5, elapsed  # the 1s slow close did NOT block the heal
-    assert REGISTRY._dead_close_tasks, "the close task must be tracked"
-    # The heal path has no awaits, so the deferred task starts on the NEXT
-    # loop tick — yield one before asserting its side effects.
-    await asyncio.sleep(0.01)
-    assert close_calls, "the deferred close task must have been spawned"
-
-    # close_all DRAINS the tracked task: the slow close runs to completion
-    # during shutdown rather than being cancelled mid-close (a cancelled
-    # close could leave a session-dead-but-maybe-alive child undisposed).
-    started = time.monotonic()
-    await REGISTRY.close_all(terminate=False)
-    drained = time.monotonic() - started
-    assert drained >= 0.9, drained  # waited out the 1s slow close
-    assert finished == [1], (
-        finished,
-        drained,
-    )  # the close RAN TO COMPLETION — drained, not cancelled
-    assert REGISTRY._expedite_tasks == set()  # done-callbacks cleaned up
-    assert REGISTRY._dead_close_tasks == set()  # drained too
-    # And the crash-healed child itself was terminated by close_all.
-    await REGISTRY.evict_server("counter")
     REGISTRY.reset()

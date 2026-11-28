@@ -915,9 +915,16 @@ async def _call_healing_inner(
     except Exception as exc:
         from mcp_combiner import upstream_clients
 
-        if server and upstream_clients.connection_closed(exc):
-            await upstream_clients.reset_server(server)
         token = _chat_token()
+        if server and upstream_clients.connection_closed(exc):
+            # The upstream's process or connection died (a plain client keeps
+            # reporting connected). Drop it — the chat's own per-chat client,
+            # else the shared one — so the next call connects afresh; the
+            # call in flight fails (its work may or may not have run).
+            from mcp_combiner.isolated import REGISTRY as isolated_registry
+
+            if not (token and await isolated_registry.drop_dead(server, token)):
+                await upstream_clients.reset_server(server)
         if not (server and token and _session_gone(exc)):
             raise
         from mcp_combiner.isolated import REGISTRY as isolated_registry

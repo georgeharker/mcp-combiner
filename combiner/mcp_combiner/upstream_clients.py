@@ -24,7 +24,8 @@ import asyncio
 import contextlib
 import json
 import logging
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, cast
 
 import mcp.types as mt
 from fastmcp import Client
@@ -58,9 +59,10 @@ async def _ask(
     return await asks.ask_live(front, request)
 
 
-def handlers(server: str, *, token: str | None = None) -> dict[str, Any]:
+def handlers(server: str, *, token: str | None = None, target: Any = None) -> dict[str, Any]:
     """``fastmcp.Client`` keyword arguments routing *server*'s traffic to the
-    client request in flight (for *token*'s chat, on a per-chat client)."""
+    client request in flight (for *token*'s chat, on a per-chat client, whose
+    resource notifications go to *target* — the chat's connection)."""
     from mcp_combiner.notifications import _ResourceNotifyHandler
 
     async def elicitation(
@@ -119,15 +121,26 @@ def handlers(server: str, *, token: str | None = None) -> dict[str, Any]:
         "roots": roots,
         "progress_handler": progress,
         "log_handler": log,
-        "message_handler": _ResourceNotifyHandler(server),
+        "message_handler": _ResourceNotifyHandler(server, target=target, target_token=token),
     }
 
 
-def build(server: str, transport: ClientTransport, *, mode: str, **extra: Any) -> Client[Any]:
-    """A plain upstream client for *server*, every handler passed in."""
+def build(
+    server: str,
+    transport: ClientTransport,
+    *,
+    mode: str,
+    token: str | None = None,
+    target: Any = None,
+    **extra: Any,
+) -> Client[Any]:
+    """A plain upstream client for *server*, every handler passed in (routed
+    to *token*'s chat for a per-chat client)."""
     from mcp_combiner.upstream_session import use_tolerant_session
 
-    client: Client[Any] = Client(transport, mode=mode, **handlers(server), **extra)
+    client: Client[Any] = Client(
+        transport, mode=mode, **handlers(server, token=token, target=target), **extra
+    )
     use_tolerant_session(client, server)
     return client
 
@@ -241,3 +254,10 @@ async def reset_server(server: str) -> bool:
         await holder._drop()
     logger.warning("Upstream '%s': connection closed; reconnecting on the next call", server)
     return True
+
+
+async def pin(client: Client[Any]) -> None:
+    """Keep *client* connected across the proxy's per-call contexts: enter it
+    once and never exit (``Client.close()`` forces the disconnect)."""
+    enter = cast(Callable[[], Awaitable[Any]], client.__aenter__)  # fastmcp: untyped
+    await enter()
