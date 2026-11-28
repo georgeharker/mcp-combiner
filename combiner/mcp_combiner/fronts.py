@@ -23,13 +23,31 @@ stale on a receive loop. An upstream client built by
 - several from different chats on a shared client: ambiguous, so the
   traffic is dropped (a question is declined) rather than sent to the wrong
   chat; a per-chat client only ever sees its own chat's calls.
+
+Two things make even a shared client exact, where the wire allows it:
+
+- **Stream tags** (streamable HTTP): a handshake upstream sends a call's
+  mid-call traffic on that call's own POST response stream. Each call carries
+  a random :attr:`Front.tag`; the session stamps it on the outgoing request,
+  and the transport (:mod:`mcp_combiner.resume_transport`) strips it before
+  posting and writes it into the ``_meta`` of every request and notification
+  arriving on that call's stream. A handler reads it back with :func:`tag_of`.
+  The tag is random, so an upstream can't name another chat's call.
+- **Progress** is bound per call: the SDK delivers a call's progress to the
+  callback registered with that call, which the session wraps to carry the
+  call's front (:func:`bound`) — exact on every transport.
+
+Untagged traffic (stdio, the standalone GET stream) falls back to the rules
+above.
 """
 
 from __future__ import annotations
 
 import contextlib
 import logging
-from collections.abc import Iterator
+import secrets
+from collections.abc import Awaitable, Callable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import count
 from typing import Any
@@ -55,9 +73,57 @@ class Front:
     #: tokenless chat. Per-chat upstream clients are keyed by it.
     chat: str | None = None
     seq: int = field(default_factory=lambda: next(_seq))
+    #: Unguessable id of this call, carried on its upstream stream (stream tags).
+    tag: str = field(default_factory=lambda: secrets.token_hex(12))
 
+
+#: The ``_meta`` key a call's stream tag travels under (namespaced; stripped
+#: before anything reaches the upstream or the chat).
+TAG_KEY = "dev.mcp-combiner/call"
 
 _inflight: dict[str, list[Front]] = {}
+#: The front of the call this task is making (set by :func:`in_flight`).
+_active: ContextVar[Front | None] = ContextVar("combiner_front_active", default=None)
+#: The front a per-call progress callback is running for (see :func:`bind_progress`).
+_bound: ContextVar[Front | None] = ContextVar("combiner_front_bound", default=None)
+
+
+def active() -> Front | None:
+    """The front of the call being made from this context, if any."""
+    return _active.get()
+
+
+def bind_progress(
+    front: Front, callback: Callable[..., Awaitable[None]]
+) -> Callable[..., Awaitable[None]]:
+    """*callback* (the SDK's per-call progress callback), running with *front*
+    as :func:`current`'s answer."""
+
+    async def bound_callback(*args: Any, **kwargs: Any) -> None:
+        token = _bound.set(front)
+        try:
+            await callback(*args, **kwargs)
+        finally:
+            _bound.reset(token)
+
+    return bound_callback
+
+
+def tag_of(meta: Any) -> str | None:
+    """The stream tag in an incoming message's ``_meta`` (None if untagged)."""
+    if isinstance(meta, dict):
+        tag = meta.get(TAG_KEY)
+        if isinstance(tag, str):
+            return tag
+    return None
+
+
+def without_tag(meta: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*meta* minus the stream tag (None if nothing else is left)."""
+    if not isinstance(meta, dict) or TAG_KEY not in meta:
+        return meta
+    rest = {k: v for k, v in meta.items() if k != TAG_KEY}
+    return rest or None
 
 
 def capture(
@@ -90,9 +156,11 @@ def in_flight(front: Front | None) -> Iterator[None]:
         return
     stack = _inflight.setdefault(front.server, [])
     stack.append(front)
+    active_token = _active.set(front)
     try:
         yield
     finally:
+        _active.reset(active_token)
         try:
             stack.remove(front)
         except ValueError:
@@ -101,10 +169,21 @@ def in_flight(front: Front | None) -> Iterator[None]:
             _inflight.pop(front.server, None)
 
 
-def current(server: str, chat: str | None = None) -> Front | None:
-    """The request *server*'s traffic belongs to: the most recent in flight
-    (for *chat*'s group key when given — a per-chat client's own chat)."""
+def current(server: str, chat: str | None = None, tag: str | None = None) -> Front | None:
+    """The request *server*'s traffic belongs to: the call bound to a progress
+    callback, else the call *tag* names, else the most recent in flight (for
+    *chat*'s group key when given — a per-chat client's own chat)."""
+    bound = _bound.get()
+    if bound is not None and bound.server == server:
+        return bound
     stack = _inflight.get(server, [])
+    if tag is not None:
+        for f in stack:
+            if f.tag == tag:
+                return f
+        # The call has ended (or the tag isn't ours): nothing to route to.
+        logger.debug("fronts: '%s' traffic tagged for a call no longer in flight", server)
+        return None
     if chat is not None:
         stack = [f for f in stack if f.chat == chat]
     elif len({f.chat for f in stack}) > 1:

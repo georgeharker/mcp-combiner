@@ -23,7 +23,7 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 from fastmcp.client.transports import SSETransport, StdioTransport, StreamableHttpTransport
 from fastmcp.client.transports.base import ClientTransport, SessionKwargs, TransportOptions
@@ -75,14 +75,48 @@ _SendRaw = Callable[[str, Mapping[str, Any] | None, CallOptions | None], Awaitab
 _INSTRUCTION_METHODS = ("initialize", "server/discover")
 
 
-def _repairing(inner: _SendRaw, server: str | None = None) -> _SendRaw:
+#: Requests never stamped with a call's stream tag (no mid-call traffic).
+_UNTAGGED_METHODS = frozenset({"initialize", "ping", "server/discover"})
+
+
+def _for_call(
+    session: TolerantClientSession,
+    method: str,
+    params: Mapping[str, Any] | None,
+    opts: CallOptions | None,
+) -> tuple[Mapping[str, Any] | None, CallOptions | None]:
+    """*params* / *opts* for a request made inside a client call
+    (mcp_combiner.fronts): its progress callback bound to the call, and — when
+    the transport tags streams — its params stamped with the call's tag."""
+    from mcp_combiner import fronts
+
+    front = fronts.active()
+    if front is None or (session.server_name is not None and front.server != session.server_name):
+        return params, opts
+    on_progress = opts.get("on_progress") if opts is not None else None
+    if opts is not None and on_progress is not None:
+        opts = cast(CallOptions, {**opts, "on_progress": fronts.bind_progress(front, on_progress)})
+    if session.tag_calls and method not in _UNTAGGED_METHODS:
+        stamped = dict(params or {})
+        meta = stamped.get("_meta")
+        stamped["_meta"] = {**(meta if isinstance(meta, dict) else {}), fronts.TAG_KEY: front.tag}
+        params = stamped
+    return params, opts
+
+
+def _repairing(
+    inner: _SendRaw, server: str | None = None, session: TolerantClientSession | None = None
+) -> _SendRaw:
     """Wrap a dispatcher's ``send_raw_request`` to repair ``tools/list`` results,
     and record *server*'s instructions as its initialize / discover result
-    passes through (mcp_combiner.instructions)."""
+    passes through (mcp_combiner.instructions); on *session*, requests made
+    inside a client call are tied to it (:func:`_for_call`)."""
 
     async def send_raw_request(
         method: str, params: Mapping[str, Any] | None, opts: CallOptions | None = None
     ) -> dict[str, Any]:
+        if session is not None:
+            params, opts = _for_call(session, method, params, opts)
         raw = await inner(method, params, opts)
         if method == "tools/list":
             repair_tool_listing(raw)
@@ -102,6 +136,10 @@ class TolerantClientSession(_ForwardingClientSession):
 
     #: The upstream this session talks to (set on per-server subclasses).
     server_name: str | None = None
+    #: Stamp requests made inside a client call with its stream tag; set by a
+    #: transport that strips the stamp and tags the call's stream
+    #: (mcp_combiner.resume_transport), never otherwise (it would reach the upstream).
+    tag_calls: bool = False
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -112,7 +150,7 @@ class TolerantClientSession(_ForwardingClientSession):
         setattr(
             self._dispatcher,
             "send_raw_request",
-            _repairing(self._dispatcher.send_raw_request, self.server_name),
+            _repairing(self._dispatcher.send_raw_request, self.server_name, self),
         )
 
 

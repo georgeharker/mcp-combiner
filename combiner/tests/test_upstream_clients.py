@@ -10,12 +10,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import ProcFactory, mockserver_argv
+from conftest import ProcFactory, http_mock_entry, mockserver_argv
 from fakes import content_text
 from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
 
 from mcp_combiner.era import OFFER_2026_ENV
+from mcp_combiner.fronts import TAG_KEY
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 
 pytestmark = pytest.mark.e2e
@@ -149,3 +150,73 @@ async def test_a_per_chat_client_routes_to_its_own_chat(
     async with Client(url, elicitation_handler=answer, mode=CLIENT_CONNECT_MODE) as c:
         payload = _echo(await c.call_tool("mockup_mock__elicit_form", {}))
     assert payload == {"action": "accept", "content": ANSWER}
+
+
+async def test_two_chats_progress_at_once_on_a_shared_client_is_exact(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    """Progress is bound per call (the SDK's per-call progress callback), so
+    two chats on one shared stdio client each get exactly their own."""
+    combiner = await _combiner(procs, tmp_path)
+    seen: dict[str, list[float]] = {"a": [], "b": []}
+
+    def recorder(name: str) -> Any:
+        async def on_progress(progress: float, total: float | None, message: str | None) -> None:
+            seen[name].append(progress)
+
+        return on_progress
+
+    a = Client(f"{combiner.mcp_url}/chat-uc-pa01", mode=CLIENT_CONNECT_MODE)
+    b = Client(f"{combiner.mcp_url}/chat-uc-pb01", mode=CLIENT_CONNECT_MODE)
+    async with a, b:
+        await asyncio.gather(
+            a.call_tool("mockup_mock__progress", {"steps": 5}, progress_handler=recorder("a")),
+            b.call_tool("mockup_mock__progress", {"steps": 5}, progress_handler=recorder("b")),
+        )
+    assert seen == {"a": [1, 2, 3, 4, 5], "b": [1, 2, 3, 4, 5]}
+
+
+async def test_two_chats_at_once_on_a_shared_http_client_each_get_their_own_question(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    """Over streamable HTTP a handshake upstream asks on the call's own POST
+    stream; the combiner tags that stream with the call, so even a shared
+    client (isolate: false) routes each question to the chat that made it."""
+    mock = await procs.start_http_mock("mockup", era_asks=True)
+    config = tmp_path / "servers.json"
+    entry = {**http_mock_entry(mock.port), "isolate": False}
+    config.write_text(json.dumps({"mcpServers": {"mockup": entry}}))
+    combiner = await procs.start_combiner(
+        config, extra_args=["--log-file", str(tmp_path / "combiner.log")]
+    )
+    await combiner.wait_server_state("mockup", ("ready",), timeout=60.0)
+    metas: list[Any] = []
+
+    def answerer(name: str) -> Any:
+        async def answer(message: str, response_type: Any, params: Any, context: object) -> Any:
+            metas.append(params.meta)
+            await asyncio.sleep(0.3)  # overlap the two calls
+            return {**ANSWER, "ticket": name}
+
+        return answer
+
+    a = Client(
+        f"{combiner.mcp_url}/chat-uc-ha01",
+        elicitation_handler=answerer("a"),
+        mode=CLIENT_CONNECT_MODE,
+    )
+    b = Client(
+        f"{combiner.mcp_url}/chat-uc-hb01",
+        elicitation_handler=answerer("b"),
+        mode=CLIENT_CONNECT_MODE,
+    )
+    async with a, b:
+        ra, rb = await asyncio.gather(
+            a.call_tool("mockup_mock__elicit_form", {}),
+            b.call_tool("mockup_mock__elicit_form", {}),
+        )
+    assert _echo(ra) == {"action": "accept", "content": {**ANSWER, "ticket": "a"}}
+    assert _echo(rb) == {"action": "accept", "content": {**ANSWER, "ticket": "b"}}
+    assert "can't be routed" not in (tmp_path / "combiner.log").read_text()
+    # The tag never reaches the chat.
+    assert not any(isinstance(m, dict) and TAG_KEY in m for m in metas), metas

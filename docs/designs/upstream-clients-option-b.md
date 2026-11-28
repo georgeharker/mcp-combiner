@@ -32,10 +32,28 @@ routing is exact. So handshake upstreams are now **isolated by default**:
 
 - HTTP: N chats → N upstream sessions (one process).
 - stdio: N chats → N connections → **N processes**. This is the costly part.
-- `isolate: false` opts out: one shared client. Mid-call traffic that can't be attributed to a
-  single chat (two chats' calls in flight at once) is **declined with a warning** instead of
+- `isolate: false` opts out: one shared client. How a call is found then depends on the transport
+  (see below). Anything that still can't be attributed is **declined with a warning**, never
   guessed.
 - 2026 upstreams are never isolated. They ask inside the call's own response and own their sessions.
+
+### Shared clients: stream tags and per-call progress
+
+Two mechanisms make most traffic on a shared client exact:
+
+- **Stream tags (streamable HTTP).** A handshake upstream sends a call's questions, logs and
+  progress on that call's own POST response stream. Each call gets a random tag. The session
+  stamps it into the outgoing request's `_meta`. Our SDK transport subclass (`CallTaggingTransport`)
+  strips it before posting, so the upstream never sees it, and writes it into the `_meta` of
+  everything that arrives on that stream. Handlers look the call up by tag; the tag is removed
+  before a question is forwarded to the chat. The tag is random, so an upstream can't name another
+  chat's call.
+- **Per-call progress (every transport).** The SDK delivers progress to the callback registered
+  with that call. The session wraps that callback with the call's front, so progress is exact even
+  on stdio.
+
+What's left ambiguous: questions and logs on a **shared stdio** client (one pipe, nothing to tag),
+and anything an HTTP upstream sends on its standalone GET stream instead of the call's stream.
 
 ## A mid-call question
 
@@ -75,8 +93,9 @@ Left, all small and read-only or registration-only:
 | `combiner._mcp_server.add_request_handler` / `add_notification_handler` | `era`, `listen`, `passthrough`, `upstream_listen` | register methods fastmcp doesn't route (subscribe, completion, roots changed, era probe) | medium: the attribute is stable across 3.x–4.x, but private |
 | `CatalogProxyProvider._get_client` override | `proxyfactory` | list through the shared connection instead of opening a per-chat client to list | medium: protected method on a public class |
 | `_ForwardingClientSession` subclass | `upstream_session.TolerantClientSession` | tolerate upstreams' malformed notifications; keep fastmcp's forwarding | medium |
+| SDK `StreamableHTTPTransport._handle_post_request` override | `resume_transport.CallTaggingTransport` | stream tags: the only place a POST's response stream and its request meet | medium: wraps the method and calls super; the shared-HTTP tests break loudly if it moves |
 
-Suggested follow-up: contract tests that fail loudly on a fastmcp upgrade if any of these four
+Suggested follow-up: contract tests that fail loudly on a fastmcp/SDK upgrade if any of these
 move, plus upstream PRs for the first two (see `upstream-pr-drafts.md`).
 
 ## Cost
@@ -92,8 +111,8 @@ the 4.2.6 upgrade and the forwarding additions.
    server. A cap could come later.
 2. **Stateful HTTP upstreams that assumed one session** now see one per chat. That's correct for
    per-chat state, but servers that cache per session will warm N times.
-3. Shared clients decline ambiguous mid-call traffic. That's visible as a warning, never a silent
-   misroute.
+3. Shared **stdio** clients still decline questions when two chats' calls overlap (warning, never a
+   silent misroute). Shared HTTP clients route exactly via stream tags; progress is exact everywhere.
 4. Not yet run: the opt-in Claude Code live tests (need George's session).
 
 ## Verification

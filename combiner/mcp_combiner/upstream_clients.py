@@ -37,17 +37,30 @@ from mcp_combiner import fronts
 logger = logging.getLogger("mcp-combiner")
 
 
-def _front(server: str, token: str | None) -> fronts.Front | None:
-    return fronts.current(server, token)
+def _front(server: str, token: str | None, meta: Any = None) -> fronts.Front | None:
+    """The call *server*'s traffic belongs to (*meta*: the traffic's ``_meta``,
+    carrying the call's stream tag when the transport tags streams)."""
+    return fronts.current(server, token, fronts.tag_of(meta))
+
+
+def _untagged(request: mt.InputRequest) -> mt.InputRequest:
+    """*request* without the stream tag (it never reaches the chat)."""
+    params = getattr(request, "params", None)
+    if params is None or fronts.tag_of(params.meta) is None:
+        return request
+    return request.model_copy(
+        update={"params": params.model_copy(update={"meta": fronts.without_tag(params.meta)})}
+    )
 
 
 async def _ask(
-    server: str, token: str | None, kind: str, request: mt.InputRequest
+    server: str, token: str | None, kind: str, request: mt.InputRequest, meta: Any = None
 ) -> mt.InputResponse | None:
     """Put *request* to the client request in flight for *server*."""
     from mcp_combiner import asks, heldcalls
 
-    front = _front(server, token)
+    front = _front(server, token, meta)
+    request = _untagged(request)
     if front is None:
         logger.info("'%s' asked for input with no client request in flight; declining", server)
         return None
@@ -85,25 +98,28 @@ def handlers(server: str, *, token: str | None = None, target: Any = None) -> di
     async def elicitation(
         message: str, response_type: type, params: mt.ElicitRequestParams, context: Any
     ) -> mt.ElicitResult:
-        answer = await _ask(server, token, "elicit", mt.ElicitRequest(params=params))
+        answer = await _ask(server, token, "elicit", mt.ElicitRequest(params=params), params.meta)
         return answer if isinstance(answer, mt.ElicitResult) else mt.ElicitResult(action="cancel")
 
     async def sampling(
         messages: list[mt.SamplingMessage], params: mt.CreateMessageRequestParams, context: Any
     ) -> mt.CreateMessageResult | mt.CreateMessageResultWithTools:
-        answer = await _ask(server, token, "sample", mt.CreateMessageRequest(params=params))
+        answer = await _ask(
+            server, token, "sample", mt.CreateMessageRequest(params=params), params.meta
+        )
         if isinstance(answer, mt.CreateMessageResult | mt.CreateMessageResultWithTools):
             return answer
         raise RuntimeError("The client did not answer the sampling request")
 
     async def roots(context: Any) -> list[mt.Root]:
         answer: mt.InputResponse | None
-        if _front(server, token) is None and target is not None:
+        meta = getattr(context, "meta", None)
+        if _front(server, token, meta) is None and target is not None:
             # No call in flight (e.g. the upstream re-reads roots after the chat
             # said they changed): a per-chat client asks its own chat directly.
             answer = await _roots_from_chat(target)
         else:
-            answer = await _ask(server, token, "roots", mt.ListRootsRequest())
+            answer = await _ask(server, token, "roots", mt.ListRootsRequest(), meta)
         if isinstance(answer, mt.ListRootsResult):
             return list(answer.roots)
         raise RuntimeError("The client did not answer the roots request")
@@ -122,7 +138,7 @@ def handlers(server: str, *, token: str | None = None, target: Any = None) -> di
             )
 
     async def log(message: LogMessage) -> None:
-        front = _front(server, token)
+        front = _front(server, token, message.meta)
         if front is None:
             return
         data = message.data

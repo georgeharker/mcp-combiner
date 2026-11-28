@@ -1142,11 +1142,15 @@ def build_http_transport(srv: ServerConfig) -> StreamableHttpTransport | SSETran
     """
     url: str = _interpolate_str(srv.url) if srv.url else ""
     headers: dict[str, str] = _interpolate_dict(srv.headers) if srv.headers else {}
-    from mcp_combiner.upstream_session import UpstreamSSETransport, UpstreamStreamableHttpTransport
+    from mcp_combiner.resume_transport import ResumableStreamableHttpTransport
+    from mcp_combiner.upstream_session import UpstreamSSETransport
 
     if srv.transport == Transport.SSE:
         return UpstreamSSETransport(url=url, headers=headers)
-    return UpstreamStreamableHttpTransport(
+    # The resumable transport builds the SDK transport itself, so a call's
+    # mid-call traffic is tagged with the call (mcp_combiner.fronts) — what
+    # makes a shared HTTP client route it exactly.
+    return ResumableStreamableHttpTransport(
         url=url, headers=headers, max_sse_event_size=MAX_SSE_EVENT_BYTES
     )
 
