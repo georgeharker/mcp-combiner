@@ -913,7 +913,9 @@ class TokenKeyedStdioClient:
         await self._shared.close()
 
     def _transport(self, *, keep_alive: bool = True) -> StdioTransport:
-        return StdioTransport(
+        from mcp_combiner.upstream_session import UpstreamStdioTransport
+
+        return UpstreamStdioTransport(
             command=self._command, args=self._args, env=self._env, keep_alive=keep_alive
         )
 
@@ -972,7 +974,11 @@ class TokenKeyedStdioClient:
         """An EPHEMERAL client for out-of-context tools/list (startup prime):
         ``keep_alive=False`` so the child dies with the proxy's list context
         instead of lingering for a chat that never calls us."""
-        return Client(self._transport(keep_alive=False), mode=CLIENT_CONNECT_MODE)
+        from mcp_combiner import upstream_clients
+
+        return upstream_clients.build(
+            self._server_name, self._transport(keep_alive=False), mode=CLIENT_CONNECT_MODE
+        )
 
 
 def _defer_close_dead(client: Client[Any], key: tuple[str, str], registry: Any) -> None:

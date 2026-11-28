@@ -26,7 +26,6 @@ import time
 import uuid
 import weakref
 from collections.abc import Awaitable, Callable
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -626,18 +625,6 @@ def stale_install_note(exc: BaseException) -> str:
 # The process-wide runtime. server.py and the modules extracted from it share
 # this instance; tests may reset() it for isolation.
 RUNTIME = CombinerRuntime()
-
-
-# The downstream (client-facing) request in flight for THIS task, as (session,
-# request_id). Set by ToolProcessingMiddleware.on_request when the fastmcp request
-# context is active; read by notifications._capture_downstream_request() because
-# fastmcp runs proxy client factories OUTSIDE its own server-request ctxvar — the
-# elicitation forwarder otherwise has no way to learn which chat's call it serves.
-# Task-scoped by construction: asyncio/anyio tasks inherit a copy at creation, so
-# the value set in the request task is visible everywhere the tool call runs.
-DOWNSTREAM_REQUEST: ContextVar[tuple[Any, str | None] | None] = ContextVar(
-    "combiner_downstream_request", default=None
-)
 
 
 def reset() -> None:

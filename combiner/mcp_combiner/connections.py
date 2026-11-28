@@ -1142,9 +1142,13 @@ def build_http_transport(srv: ServerConfig) -> StreamableHttpTransport | SSETran
     """
     url: str = _interpolate_str(srv.url) if srv.url else ""
     headers: dict[str, str] = _interpolate_dict(srv.headers) if srv.headers else {}
+    from mcp_combiner.upstream_session import UpstreamSSETransport, UpstreamStreamableHttpTransport
+
     if srv.transport == Transport.SSE:
-        return SSETransport(url=url, headers=headers)
-    return StreamableHttpTransport(url=url, headers=headers, max_sse_event_size=MAX_SSE_EVENT_BYTES)
+        return UpstreamSSETransport(url=url, headers=headers)
+    return UpstreamStreamableHttpTransport(
+        url=url, headers=headers, max_sse_event_size=MAX_SSE_EVENT_BYTES
+    )
 
 
 def _hard_kill_session(conn: "_ManagedConnection") -> None:

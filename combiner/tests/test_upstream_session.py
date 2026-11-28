@@ -36,7 +36,11 @@ from starlette.routing import Route
 
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 from mcp_combiner.schema import wire_conformant_schema
-from mcp_combiner.upstream_session import repair_tool_listing, use_tolerant_session
+from mcp_combiner.upstream_session import (
+    UpstreamStreamableHttpTransport,
+    repair_tool_listing,
+    session_class_for,
+)
 
 # What sloppy servers publish: a property given as [] (an empty dict through a
 # JSON encoder that can't tell them apart), a non-string `required`, a bare
@@ -156,7 +160,9 @@ class TestSloppyUpstream:
 
     async def test_tolerant_session_lists_every_tool(self, sloppy_upstream: int) -> None:
         url = f"http://127.0.0.1:{sloppy_upstream}/mcp"
-        client = use_tolerant_session(Client(url, mode=CLIENT_CONNECT_MODE))
+        transport = UpstreamStreamableHttpTransport(url)
+        transport.session_class = session_class_for(None)
+        client = Client(transport, mode=CLIENT_CONNECT_MODE)
         async with client:
             tools = {t.name: t for t in await client.list_tools()}
         assert set(tools) == {"fine", "sloppy"}

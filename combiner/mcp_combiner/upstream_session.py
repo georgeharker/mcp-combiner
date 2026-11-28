@@ -10,24 +10,27 @@ with the same normalizer the combiner applies to what it publishes
 (:func:`~mcp_combiner.schema.wire_conformant_schema`).
 
 It extends fastmcp's proxy session (which relays results without enforcing the
-backend's output schema — the end client validates what it consumes), and is
-installed on every upstream client at its point of use
-(:func:`use_tolerant_session`): fastmcp's proxy factories set their own session
-class when they build or clone a client, so construction-time options don't
-survive.
+backend's output schema — the end client validates what it consumes). A
+per-server subclass (:func:`session_class_for`) also records the server's
+instructions. It reaches every upstream connection through the combiner's own
+transport subclasses (:class:`SessionClassTransport`), via the public
+``connect_session(transport_options=...)`` interface.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import replace
 from typing import Any
 
-from fastmcp import Client
-from fastmcp.client.transports.base import TransportOptions
+from fastmcp.client.transports import SSETransport, StdioTransport, StreamableHttpTransport
+from fastmcp.client.transports.base import ClientTransport, SessionKwargs, TransportOptions
 from fastmcp.server.providers.proxy import _ForwardingClientSession
+from mcp import ClientSession
 from mcp.shared.dispatcher import CallOptions
+from typing_extensions import Unpack
 
 from mcp_combiner.schema import wire_conformant_schema
 
@@ -129,15 +132,42 @@ def session_class_for(server: str | None) -> type[TolerantClientSession]:
     return cls
 
 
-def use_tolerant_session(client: Client[Any], server: str | None = None) -> Client[Any]:
-    """Install the combiner's session class on *client* (idempotent; before
-    connect). Naming the upstream *server* also records its instructions."""
-    options = client._transport_options or TransportOptions()
-    wanted = session_class_for(server)
-    current = options.session_class
-    if current is wanted:
-        return client
-    if server is None and isinstance(current, type) and issubclass(current, TolerantClientSession):
-        return client  # already a (per-server) tolerant session: keep its name
-    client._transport_options = replace(options, session_class=wanted)
-    return client
+class SessionClassTransport(ClientTransport):
+    """A transport that builds its session with :attr:`session_class` (set by
+    :func:`mcp_combiner.upstream_clients.build` to the server's
+    :func:`session_class_for`). The session class reaches the transport
+    through ``connect_session(transport_options=...)`` — the public transport
+    interface — so no client internals are touched."""
+
+    session_class: type[ClientSession] | None = None
+
+    def session_options(self, transport_options: TransportOptions | None) -> TransportOptions:
+        """*transport_options* with this transport's session class applied."""
+        options = transport_options or TransportOptions()
+        if self.session_class is None:
+            return options
+        return replace(options, session_class=self.session_class)
+
+    @contextlib.asynccontextmanager
+    async def connect_session(
+        self,
+        *,
+        transport_options: TransportOptions | None = None,
+        **session_kwargs: Unpack[SessionKwargs],
+    ) -> AsyncIterator[ClientSession]:
+        async with super().connect_session(
+            transport_options=self.session_options(transport_options), **session_kwargs
+        ) as session:
+            yield session
+
+
+class UpstreamStdioTransport(SessionClassTransport, StdioTransport):
+    """``StdioTransport`` for an upstream server (see :class:`SessionClassTransport`)."""
+
+
+class UpstreamStreamableHttpTransport(SessionClassTransport, StreamableHttpTransport):
+    """``StreamableHttpTransport`` for an upstream server."""
+
+
+class UpstreamSSETransport(SessionClassTransport, SSETransport):
+    """``SSETransport`` for an upstream server."""

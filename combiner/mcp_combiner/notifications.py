@@ -18,65 +18,38 @@ A ``Client``'s ``message_handler`` is a plain ``MessageHandler`` slot (fastmcp 4
 moved task-status routing into a client *extension*, so nothing else lives in
 the handler); we install a ``MessageHandler`` subclass with the resource hooks.
 
-The clone trap (``isolate: true``)
------------------------------------
-``Client.new()`` — used by ``StatefulProxyClient.new_stateful`` for each per-chat
-session — rebuilds the clone's handler from the one the parent was
-*constructed* with, so a handler installed after construction (ours) does not
-survive the clone. The fix is to **re-attach after the clone** by wrapping the
-client factory (see ``proxyfactory``), binding the handler to the clone's own
-downstream connection; re-attaching with the same target is a no-op, so
-``new_stateful``'s per-session caching stays idempotent.
+Where it is installed
+---------------------
+Every upstream client is built by ``upstream_clients.build`` with this handler
+passed to the constructor (bound to the chat's connection on a per-chat
+client), so nothing re-attaches it later and fastmcp has nothing to re-bind.
 
 Routing: per-chat under ``isolate: true`` (the handler is bound to the owning
 downstream session captured at factory time), else broadcast to all active
 sessions (a shared upstream can't tell chats apart; the host ignores URIs it
 didn't subscribe to).
 
-Scope: forward direction only.  The reverse client→upstream handshake
-(advertising ``resources.subscribe``, forwarding ``resources/subscribe`` /
-``unsubscribe``) is deferred — FastMCP doesn't surface server-side subscribe today.
-
-Delivery ceiling — "attached" is not "delivered"
-------------------------------------------------
-The handler is now correctly attached on *all* four proxy paths, but reception
-still requires a client session to be **open and listening** when the upstream
-emits.  Only the long-lived-session paths deliver reliably:
-
-* ``isolate: true`` (per-chat stateful session) — **reliable** (svg-mcp's case).
-* persistent HTTP/SSE connection — **reliable** (one standing session).
-* auth / stdio without a persistent connection — a session is opened *per
-  request* and closed after, so there is no standing listener between requests.
-  An update emitted **inside** a request window (e.g. the edit that triggered it
-  is itself a tool call → a session is open) is delivered; one emitted between
-  requests is dropped.  So a shared/stateless stdio server's widget repaint is
-  timing-dependent, not guaranteed — for guaranteed live repaint the server must
-  run ``isolate: true`` (or use a persistent connection).
+Subscriptions travel the other way through ``upstream_listen`` (handshake
+chats' ``resources/subscribe`` is passed on to the owning upstream).
 """
 
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import mcp.types
-from fastmcp import Client
 from fastmcp.client.messages import MessageHandler
-from fastmcp.server.dependencies import get_context, get_http_headers
 from mcp.server.connection import Connection
-from mcp.server.session import ServerSession
 from mcp.server.subscriptions import ServerEvent
 from pydantic import AnyUrl
 
-from mcp_combiner.isolated import TOKEN_HEADER
 from mcp_combiner.listen import HUB, PromptsListChanged, ResourcesListChanged, ResourceUpdated
-from mcp_combiner.runtime import DOWNSTREAM_REQUEST, RUNTIME, downstream_connection
+from mcp_combiner.runtime import RUNTIME
 from mcp_combiner.toolcache import namespace_uri
-from mcp_combiner.upstream_session import use_tolerant_session
 
 logger = logging.getLogger("mcp-combiner")
 
@@ -218,215 +191,6 @@ class _ResourceNotifyHandler(MessageHandler):
                 logger.debug(
                     "Failed to forward %s (%s) to a session", desc, self._server, exc_info=True
                 )
-
-
-def attach_resource_forwarding(
-    client: Any,
-    server_name: str,
-    *,
-    target: Connection | None = None,
-    target_token: str | None = None,
-) -> Any:
-    """Install (or re-install) resource-forwarding on *client*'s message handler.
-
-    Call after construction (or after a per-chat clone), before connect.
-
-    Idempotent: skips if our handler is already installed *for the same
-    target*, and rebinds one bound to another target. Re-installs on a per-chat
-    clone, which ``Client.new()`` builds without it.
-
-    We set ``_session_kwargs["message_handler"]`` directly — the *same* field and
-    mechanism FastMCP's own clone code uses (``Client.new``).  It's a private
-    attribute, so if a FastMCP upgrade restructures it we **warn loudly** and
-    skip rather than silently drop forwarding.
-
-    **Fail-safe**: this runs inside the client factory on the tool-call path, so
-    it must never raise — any failure (missing ``_session_kwargs``, a changed
-    ``Namespace`` constructor) degrades to "no forwarding + warning", never a
-    broken tool call.
-    """
-    try:
-        kwargs = getattr(client, "_session_kwargs", None)
-        if not isinstance(kwargs, dict) or "message_handler" not in kwargs:
-            logger.warning(
-                "Cannot attach resource forwarding for '%s': FastMCP client has no "
-                "_session_kwargs['message_handler'] (internals changed?) — resource "
-                "notifications will NOT be forwarded for this server.",
-                server_name,
-            )
-            return client
-        current = kwargs["message_handler"]
-        if isinstance(current, _ResourceNotifyHandler) and current.targets(target, target_token):
-            return client
-        kwargs["message_handler"] = _ResourceNotifyHandler(
-            server_name, target=target, target_token=target_token
-        )
-        # fastmcp >= 4.2.6 re-binds a ProxyClient's default handlers on every
-        # connect (_mirror_front_capabilities -> _bind_restoring_handlers),
-        # which would put its own message handler back over ours. Ours replaces
-        # that default, so take it off the list fastmcp re-binds.
-        keys = getattr(client, "_proxy_restoring_handler_keys", None)
-        if isinstance(keys, set):
-            keys.discard("message_handler")
-    except Exception:
-        logger.warning(
-            "Failed to attach resource forwarding for '%s' (FastMCP internals "
-            "changed?) — resource notifications will NOT be forwarded; tool calls "
-            "are unaffected.",
-            server_name,
-            exc_info=True,
-        )
-    return client
-
-
-def _resolve_elicitation_session(
-    captured_session: ServerSession | None, captured_request_id: Any
-) -> tuple[ServerSession | None, Any]:
-    """Pick the downstream session an upstream elicit should surface on: the
-    attach-time capture first (precise — bound inside the request task), then the
-    middleware-published task-scoped var (covers receive tasks whose context copy
-    happened inside a request but before a capture), else None (caller falls back
-    to fastmcp's dynamic resolver)."""
-    if captured_session is not None:
-        return captured_session, captured_request_id
-    snap = DOWNSTREAM_REQUEST.get()
-    return snap if snap is not None else (None, None)
-
-
-def _capture_downstream_request() -> tuple[ServerSession | None, Any]:
-    try:
-        # OUR OWN task-scoped value, set by ToolProcessingMiddleware.on_request —
-        # readable even where fastmcp's private server ctxvar is not.
-        snap = DOWNSTREAM_REQUEST.get()
-        if snap is not None:
-            logger.debug(
-                "elicit capture (middleware ctxvar): session=%s request_id=%s",
-                "yes" if snap[0] is not None else "NO",
-                snap[1],
-            )
-            return snap
-        ctx = get_context()
-        snap = (ctx.session, ctx.request_id)
-        logger.debug(
-            "elicit capture (fastmcp ctxvar): session=%s request_id=%s",
-            "yes" if snap[0] is not None else "NO",
-            snap[1],
-        )
-        return snap
-    except Exception as exc:
-        logger.debug("elicit capture FAILED (no downstream request ctxvar active): %s", exc)
-        return None, None
-
-
-def attach_elicitation_forwarding(
-    client: Any,
-    server_name: str,
-    *,
-    session: ServerSession | None = None,
-    request_id: Any = None,
-) -> Any:
-    """NEUTRALIZED (2026-10-01, elicit e2e debugging): this override was STEPPING ON
-    FastMCP's own elicitation-forwarding machinery — ``StatefulProxyClient`` already
-    wraps the default proxy elicit handler with a context-RESTORING wrapper fed by
-    ``ProxyTool.run``'s ``_proxy_rc_ref`` stash (see fastmcp
-    server/providers/proxy.py: receive-loop tasks inherit STALE ``request_ctx``
-    snapshots on stateful clients, and fastmcp's wrapper restores the stash before
-    forwarding — which is exactly the problem we tried to solve here with
-    contextvars).
-
-    Writing ``_session_kwargs["elicitation_callback"]`` here replaced fastmcp's
-    restoring wrapper with a contextvar-flavored one that CANNOT work on
-    boot-connected persistent sessions (no downstream request ctxvar in the receive
-    task) — the direct cause of the empty/'session is not available' elicit errors.
-
-    The elicit-forwarding requirements on the combiner are therefore:
-      1. upstream clients MUST be ``StatefulProxyClient`` instances (``isolate: true``,
-         per chat) so the restoring machinery + rc-stash is active, AND
-      2. the stash must fire (``ProxyTool.run`` runs on proxy-provider tool calls).
-    Keep this function as a documented no-op; revisit only if fastmcp changes.
-    """
-    _ = server_name, session, request_id
-    return client
-
-
-def _prepare_session(client: object, server_name: str | None = None) -> None:
-    """Give a handed-out upstream client the combiner's session class (fastmcp's
-    proxy factories set their own when they build or clone a client)."""
-    if isinstance(client, Client):
-        use_tolerant_session(client, server_name)
-
-
-def forwarding_factory(factory: Any, server_name: str, *, per_chat: bool) -> Any:
-    """Wrap a client factory so forwarding is (re)attached at *point of use* — to
-    whatever client the factory is about to hand out — then pass the result to
-    ``FastMCPProxy(client_factory=…)`` (the public constructor param).  Because
-    ``FastMCPProxy`` shares one factory with its ``ProxyProvider``, wrapping here
-    covers both without ever reaching into the built proxy's attributes.
-
-    This is the crux: three of four proxy paths obtain their working client via a
-    per-request ``client.new()`` clone (built without our handler) or an
-    internally-built client (never attached at construction).  Attaching here —
-    right before the client is used — survives all of them.  ``attach_*`` is
-    idempotent, so a reused/persistent client is a no-op.
-
-    ``per_chat`` captures the requesting downstream connection for per-chat routing
-    (``isolate: true``); a missing context yields ``None`` (broadcast) — the
-    factory must never raise.
-    """
-
-    def _target_token() -> str | None:
-        if not per_chat:
-            return None
-        try:
-            return get_http_headers().get(TOKEN_HEADER) or None
-        except Exception:
-            return None
-
-    def _target() -> Connection | None:
-        if not per_chat:
-            return None
-        try:
-            return downstream_connection(get_context().session)
-        except Exception:
-            # An isolate server should always have a request context here; if it
-            # doesn't, degrade to broadcast rather than raise — but make the
-            # degradation visible instead of silent.
-            logger.debug(
-                "No request context resolving per-chat target for '%s'; falling back to broadcast",
-                server_name,
-            )
-            return None
-
-    def wrapped() -> Any:
-        # Capture the in-flight downstream request NOW — the tool-call request
-        # context is active here, and this is the only place the elicitation
-        # handler can learn which downstream session (and which related request
-        # id) an upstream elicit belongs to. The elicit itself arrives later, on
-        # the upstream client's receive task, where this contextvar is gone.
-        elicit_session, elicit_request_id = _capture_downstream_request()
-        client = factory()
-        if inspect.isawaitable(client):
-
-            async def _finish() -> Any:
-                resolved = await client
-                _prepare_session(resolved, server_name)
-                attach_elicitation_forwarding(
-                    resolved, server_name, session=elicit_session, request_id=elicit_request_id
-                )
-                return attach_resource_forwarding(
-                    resolved, server_name, target=_target(), target_token=_target_token()
-                )
-
-            return _finish()
-        _prepare_session(client, server_name)
-        attach_elicitation_forwarding(
-            client, server_name, session=elicit_session, request_id=elicit_request_id
-        )
-        return attach_resource_forwarding(
-            client, server_name, target=_target(), target_token=_target_token()
-        )
-
-    return wrapped
 
 
 # ── resource-set changes from server lifecycle ─────────────────────

@@ -147,14 +147,20 @@ def build(
     *token*'s chat and its connection *target*.
     """
     from mcp_combiner import asks
-    from mcp_combiner.upstream_session import use_tolerant_session
+    from mcp_combiner.upstream_session import SessionClassTransport, session_class_for
+
+    if not isinstance(transport, SessionClassTransport):
+        raise TypeError(
+            f"upstream '{server}': build() needs one of the Upstream*Transport classes "
+            f"(got {type(transport).__name__})"
+        )
+    transport.session_class = session_class_for(server)
 
     kwargs = handlers(server, token=token, target=target)
     if mode not in ("legacy", "auto"):  # an explicit 2026 revision
         kwargs.update(asks.client_kwargs(True))
     kwargs.update(extra)
     client: Client[Any] = Client(transport, mode=mode, **kwargs)
-    use_tolerant_session(client, server)
     return client
 
 
@@ -205,20 +211,26 @@ class PersistentClient:
 _persistent: dict[str, PersistentClient] = {}
 
 
-def persistent_stdio(
-    server: str, command: str, args: list[str], env: dict[str, str] | None, mode: str
-) -> PersistentClient:
-    """The persistent client for a non-isolated stdio *server* (replacing, and
-    closing, any earlier one)."""
-    from fastmcp.client.transports import StdioTransport
-
-    def make() -> Client[Any]:
-        return build(server, StdioTransport(command=command, args=args, env=env), mode=mode)
-
+def persistent(server: str, make: Callable[[], Client[Any]]) -> PersistentClient:
+    """The persistent client for a server with one shared connection
+    (``isolate: false``, or a tokenless chat), replacing — and closing — any
+    earlier one. *make* builds a fresh client (via :func:`build`)."""
     close_server_soon(server)
     holder = PersistentClient(server, make)
     _persistent[server] = holder
     return holder
+
+
+def persistent_stdio(
+    server: str, command: str, args: list[str], env: dict[str, str] | None, mode: str
+) -> PersistentClient:
+    """:func:`persistent` for a stdio *server*."""
+    from mcp_combiner.upstream_session import UpstreamStdioTransport
+
+    def make() -> Client[Any]:
+        return build(server, UpstreamStdioTransport(command=command, args=args, env=env), mode=mode)
+
+    return persistent(server, make)
 
 
 def close_server_soon(server: str) -> None:

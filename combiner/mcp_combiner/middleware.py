@@ -36,7 +36,6 @@ from mcp_combiner.auth import clear_oauth_cache, is_stale_client_error
 from mcp_combiner.connections import AuthenticationError
 from mcp_combiner.isolated import TOKEN_HEADER
 from mcp_combiner.runtime import (
-    DOWNSTREAM_REQUEST,
     RUNTIME,
     downstream_connection,
     stale_install_note,
@@ -191,16 +190,6 @@ class ToolProcessingMiddleware(Middleware):
                 connection = downstream_connection(session)
                 is_new = connection is not None and RUNTIME.sessions.track(connection)
 
-                # Publish the in-flight request for the elicitation forwarder:
-                # fastmcp runs proxy client factories outside its own server-request
-                # ctxvar, so notifications._capture_downstream_request reads OUR var.
-                try:
-                    rid = context.fastmcp_context.request_id
-                    DOWNSTREAM_REQUEST.set((session, rid))
-                    logger.info("downstream request ctxvar SET (sid=%s rid=%s)", sid, rid)
-                except (RuntimeError, AttributeError) as e:
-                    logger.info("downstream request ctxvar SET FAILED: %s", e)
-
                 # Build the session_id -> token reverse map used to route
                 # neovim_* calls back to the editor that owns this chat.
                 nvim_proxy.record_session_token(sid)
@@ -219,10 +208,7 @@ class ToolProcessingMiddleware(Middleware):
 
             except (RuntimeError, AttributeError):
                 pass  # Session not yet established
-        try:
-            return await call_next(context)
-        finally:
-            DOWNSTREAM_REQUEST.set(None)
+        return await call_next(context)
 
     async def on_list_tools(
         self,

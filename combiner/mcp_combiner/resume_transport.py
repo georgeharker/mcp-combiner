@@ -51,7 +51,6 @@ import httpx2
 import mcp.types as mt
 from fastmcp.client.dependencies import _merge_forwardable_http_headers
 from fastmcp.client.transports.base import SessionKwargs, TransportOptions
-from fastmcp.client.transports.http import StreamableHttpTransport
 from mcp import ClientSession
 from mcp.client._transport import TransportStreams
 from mcp.client.streamable_http import StreamableHTTPTransport
@@ -64,6 +63,7 @@ from pydantic import AnyUrl
 from typing_extensions import Unpack
 
 from mcp_combiner.runtime import MAX_SSE_EVENT_BYTES
+from mcp_combiner.upstream_session import UpstreamStreamableHttpTransport
 
 logger = logging.getLogger("mcp-combiner")
 
@@ -104,7 +104,7 @@ async def _sdk_streams(
     await resync_tracer()
 
 
-class ResumableStreamableHttpTransport(StreamableHttpTransport):
+class ResumableStreamableHttpTransport(UpstreamStreamableHttpTransport):
     """``StreamableHttpTransport`` that can reattach to an existing session.
 
     With ``resume_session_id`` set, connecting seeds the SDK transport with
@@ -148,7 +148,7 @@ class ResumableStreamableHttpTransport(StreamableHttpTransport):
         transport_options: TransportOptions | None = None,
         **session_kwargs: Unpack[SessionKwargs],
     ) -> AsyncIterator[ClientSession]:
-        options = transport_options or TransportOptions()
+        options = self.session_options(transport_options)
         # ---- mirrored from fastmcp StreamableHttpTransport.connect_session ----
         if options.forward_incoming_headers:
             headers = _merge_forwardable_http_headers(self.headers)
