@@ -629,21 +629,21 @@ class IsolatedSessionRegistry:
         """Dispose of an entry's client per its transport kind — the ONE choke
         point for teardown correctness.
 
-        stdio: ``close()`` — the transport's keep_alive would otherwise leave
-        the SUBPROCESS running (reparented orphan). HTTP: the inherited
-        ``_disconnect(force=True)``; with ``dropped_sessions`` the Resumable
+        ``Client.close()`` for every kind: for stdio the transport close ends
+        the keep_alive SUBPROCESS (which would otherwise be a reparented
+        orphan); for HTTP it forgets the session id. With ``dropped_sessions`` the Resumable
         transport is told ``terminate_on_close=False`` first — the sessions
         died with the server (evict) or were already released (park) and must
         never be deleted (the Resumable close would otherwise send it).
         """
         transport = getattr(entry.client, "transport", None)
         try:
-            if isinstance(transport, StdioTransport):
-                await _close_client(entry.client)
-            else:
-                if dropped_sessions and isinstance(transport, ResumableStreamableHttpTransport):
-                    transport.terminate_on_close = False  # session already dead
-                await entry.client._disconnect(force=True)
+            if dropped_sessions and isinstance(transport, ResumableStreamableHttpTransport):
+                transport.terminate_on_close = False  # session already dead
+            # Client.close(): the session's forced teardown, then the
+            # transport's close (stdio: ends the keep-alive child; HTTP: only
+            # forgets the captured session id, already read by a park).
+            await _close_client(entry.client)
         except Exception:
             logger.debug("isolated: disconnect failed for %s", key[0], exc_info=True)
 
@@ -859,7 +859,7 @@ class TokenKeyedStatefulClient:
             )
             transport.terminate_on_close = False  # never DELETE a session we don't own
             with contextlib.suppress(Exception):
-                await client._disconnect(force=True)
+                await _close_client(client)
             return None
         # Pinned: the probed connection is the chat's live upstream session.
         return client

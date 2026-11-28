@@ -49,7 +49,6 @@ from typing import Any, Literal
 import anyio
 import httpx2
 import mcp.types as mt
-from fastmcp.client.dependencies import _merge_forwardable_http_headers
 from fastmcp.client.transports.base import SessionKwargs, TransportOptions
 from mcp import ClientSession
 from mcp.client._transport import TransportStreams
@@ -150,10 +149,9 @@ class ResumableStreamableHttpTransport(UpstreamStreamableHttpTransport):
     ) -> AsyncIterator[ClientSession]:
         options = self.session_options(transport_options)
         # ---- mirrored from fastmcp StreamableHttpTransport.connect_session ----
-        if options.forward_incoming_headers:
-            headers = _merge_forwardable_http_headers(self.headers)
-        else:
-            headers = dict(self.headers)
+        # The combiner's clients never forward their callers' HTTP headers
+        # upstream (options.forward_incoming_headers stays False).
+        headers = dict(self.headers)
         if self.resume_session_id is not None and self.resume_protocol_version is not None:
             # The SDK stamps the negotiated version only after a handshake it
             # saw; a resumed session skips it, so carry the version ourselves.
