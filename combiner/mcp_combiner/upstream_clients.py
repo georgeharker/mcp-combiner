@@ -59,6 +59,23 @@ async def _ask(
     return await asks.ask_live(front, request)
 
 
+async def _roots_from_chat(connection: Any) -> mt.ListRootsResult | None:
+    """Ask the chat behind *connection* for its roots over its standalone
+    channel (handshake clients only; a 2026 client can't be sent requests)."""
+    from mcp.server.connection import Connection
+
+    if not isinstance(connection, Connection) or not connection.has_standalone_channel:
+        return None
+    caps = connection.client_capabilities
+    if caps is None or caps.roots is None:
+        return None
+    try:
+        return await connection.send_request(mt.ListRootsRequest())
+    except Exception as exc:  # a 2026 connection refuses; a gone chat fails
+        logger.debug("roots/list to the chat failed: %s", exc)
+        return None
+
+
 def handlers(server: str, *, token: str | None = None, target: Any = None) -> dict[str, Any]:
     """``fastmcp.Client`` keyword arguments routing *server*'s traffic to the
     client request in flight (for *token*'s chat, on a per-chat client, whose
@@ -80,7 +97,13 @@ def handlers(server: str, *, token: str | None = None, target: Any = None) -> di
         raise RuntimeError("The client did not answer the sampling request")
 
     async def roots(context: Any) -> list[mt.Root]:
-        answer = await _ask(server, token, "roots", mt.ListRootsRequest())
+        answer: mt.InputResponse | None
+        if _front(server, token) is None and target is not None:
+            # No call in flight (e.g. the upstream re-reads roots after the chat
+            # said they changed): a per-chat client asks its own chat directly.
+            answer = await _roots_from_chat(target)
+        else:
+            answer = await _ask(server, token, "roots", mt.ListRootsRequest())
         if isinstance(answer, mt.ListRootsResult):
             return list(answer.roots)
         raise RuntimeError("The client did not answer the roots request")

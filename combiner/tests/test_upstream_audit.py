@@ -57,7 +57,10 @@ async def test_a_roots_change_reaches_the_chats_upstream(
         await c.call_tool("mockup_mock__observed", {})  # opens the chat's upstream
         await c.send_roots_list_changed()
         await asyncio.sleep(0.5)
-        assert (await _observed(c))["roots_changed"] == 1
+        seen = await _observed(c)
+        assert seen["roots_changed"] == 1
+        # The upstream re-read the roots outside any call: answered by the chat.
+        assert seen["roots"] == ["file:///tmp/a"]
 
 
 async def test_a_subscription_reaches_the_chats_upstream(

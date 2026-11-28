@@ -712,6 +712,17 @@ class MockServer:
         async def on_roots_changed(ctx: Any, params: Any) -> None:
             observed["roots_changed"] += 1
 
+            # Re-read the roots, as a server that tracks them would — outside
+            # any call (the reply lands in observed["roots"]).
+            async def reread() -> None:
+                try:
+                    result = await ctx.session.list_roots()
+                    observed["roots"] = [str(r.uri) for r in result.roots]
+                except Exception as exc:
+                    observed["roots"] = f"error: {exc}"
+
+            asyncio.get_running_loop().create_task(reread())
+
         async def on_subscribe(ctx: Any, params: Any) -> mcp.types.EmptyResult:
             observed["subscribed"].append(str(params.uri))
             return mcp.types.EmptyResult()
