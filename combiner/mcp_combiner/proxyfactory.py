@@ -53,16 +53,20 @@ PROXY_ERRORS: Literal["raise"] = "raise"
 def _effective_isolate(srv: ServerConfig, name: str | None = None) -> bool:
     """Resolve the tri-state ``isolate`` into the actual per-chat isolation decision.
 
-    ``isolate`` is ``None`` (absent → off), ``True`` (forced on) or ``False``
-    (forced off). HTTP/SSE servers isolate per-chat **sessions** over one
-    shared server instance; stdio servers isolate per-chat **subprocesses**
+    ``isolate`` is ``None`` (absent → on for handshake upstreams), ``True``
+    (forced on) or ``False`` (forced off: one shared connection). HTTP/SSE
+    servers isolate per-chat **sessions** over one shared server instance;
+    stdio servers isolate per-chat **subprocesses**
     (one ``command`` child per chat — a stdio subprocess IS a session).
     A 2026-era upstream handles its own sessions, so it is never isolated
     (see mcp_combiner.upstream_era).
     """
     if name is not None and era_of(name) == "2026":
         return False
-    return bool(srv.isolate)
+    # Handshake upstreams default to one connection per chat (design
+    # 01M8G4TV65): their mid-call traffic can only be routed by the connection
+    # it arrives on. isolate: false opts a server out (one shared connection).
+    return srv.isolate is not False
 
 
 def _create_server_proxy(config: CombinerConfig, name: str, srv: ServerConfig) -> FastMCP:

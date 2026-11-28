@@ -902,7 +902,11 @@ def _front_of(context: MiddlewareContext[Any], server: str | None) -> fronts.Fro
     if server is None or context.fastmcp_context is None:
         return None
     fctx = context.fastmcp_context
-    return fronts.capture(server, fctx, _chat_token(), _is_2026_request(fctx))
+    from mcp_combiner.isolated import _request_group_key
+
+    return fronts.capture(
+        server, fctx, _chat_token(), _is_2026_request(fctx), chat=_request_group_key()
+    )
 
 
 async def _call_healing_inner(
@@ -981,12 +985,12 @@ def _session_gone(exc: BaseException) -> bool:
     """Whether *exc* is the upstream rejecting an unknown session (HTTP 404 →
     ``Session not found``), at the transport level. A tool's own error text
     that happens to say so isn't: only an ``MCPError`` in the chain counts."""
-    seen: BaseException | None = exc
-    while seen is not None:
-        if isinstance(seen, MCPError) and "session not found" in str(seen).lower():
-            return True
-        seen = seen.__cause__ or seen.__context__
-    return False
+    from mcp_combiner.upstream_clients import exception_chain
+
+    return any(
+        isinstance(e, MCPError) and "session not found" in str(e).lower()
+        for e in exception_chain(exc)
+    )
 
 
 def _chat_token() -> str | None:
@@ -1000,16 +1004,16 @@ def _chat_token() -> str | None:
 def _url_required_in(exc: BaseException) -> UrlElicitationRequiredError | None:
     """A ``-32042`` (URL elicitation required) anywhere in *exc*'s chain: the
     combiner's own, or an upstream's as it arrived over the wire."""
-    seen: BaseException | None = exc
-    while seen is not None:
-        if isinstance(seen, UrlElicitationRequiredError):
-            return seen
-        if isinstance(seen, MCPError) and seen.error.code == URL_ELICITATION_REQUIRED:
+    from mcp_combiner.upstream_clients import exception_chain
+
+    for e in exception_chain(exc):
+        if isinstance(e, UrlElicitationRequiredError):
+            return e
+        if isinstance(e, MCPError) and e.error.code == URL_ELICITATION_REQUIRED:
             try:
-                return UrlElicitationRequiredError.from_error(seen.error)
+                return UrlElicitationRequiredError.from_error(e.error)
             except (ValueError, TypeError, KeyError):
                 return None
-        seen = seen.__cause__ or seen.__context__
     return None
 
 

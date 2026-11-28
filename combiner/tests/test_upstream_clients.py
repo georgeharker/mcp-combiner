@@ -23,12 +23,13 @@ pytestmark = pytest.mark.e2e
 ANSWER: dict[str, Any] = {"environment": "prod", "confirm": True, "ticket": "T-1", "replicas": 3}
 
 
-async def _combiner(procs: ProcFactory, tmp_path: Path, *, offer_2026: bool = False) -> Any:
+async def _combiner(
+    procs: ProcFactory, tmp_path: Path, *, offer_2026: bool = False, isolate: bool = False
+) -> Any:
     argv = mockserver_argv("mockup", "stdio") + ["--era-asks"]
     config = tmp_path / "servers.json"
-    config.write_text(
-        json.dumps({"mcpServers": {"mockup": {"command": argv[0], "args": argv[1:]}}})
-    )
+    entry: dict[str, Any] = {"command": argv[0], "args": argv[1:], "isolate": isolate}
+    config.write_text(json.dumps({"mcpServers": {"mockup": entry}}))
     combiner = await procs.start_combiner(
         config,
         env={OFFER_2026_ENV: "1"} if offer_2026 else None,
@@ -129,3 +130,22 @@ async def test_two_chats_at_once_never_get_each_others_question(
         payload = _echo(result)
         assert payload["action"] == "cancel" or payload["content"]["ticket"] == name, payload
     assert "can't be routed" in (tmp_path / "combiner.log").read_text()
+
+
+@pytest.mark.parametrize("tokened", [True, False], ids=["token", "tokenless"])
+async def test_a_per_chat_client_routes_to_its_own_chat(
+    procs: ProcFactory, tmp_path: Path, tokened: bool
+) -> None:
+    """Isolated (per-chat) stdio: a chat's question comes back to that chat,
+    whether the chat is keyed by its token or, tokenless, by its wire session
+    id (regression: routing compared the token alone, so a tokenless chat's
+    question found no call in flight and was declined)."""
+    combiner = await _combiner(procs, tmp_path, isolate=True)
+
+    async def answer(message: str, response_type: Any, params: Any, context: object) -> Any:
+        return ANSWER
+
+    url = f"{combiner.mcp_url}/chat-uc-iso1" if tokened else combiner.mcp_url
+    async with Client(url, elicitation_handler=answer, mode=CLIENT_CONNECT_MODE) as c:
+        payload = _echo(await c.call_tool("mockup_mock__elicit_form", {}))
+    assert payload == {"action": "accept", "content": ANSWER}

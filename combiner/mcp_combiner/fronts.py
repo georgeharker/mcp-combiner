@@ -49,15 +49,20 @@ class Front:
     session: ServerSession
     request_id: Any
     progress_token: str | int | None
-    token: str | None
+    token: str | None  # the chat token (held calls are keyed by it)
     era_2026: bool
+    #: The chat's group key: its token, or "sid:<Mcp-Session-Id>" for a
+    #: tokenless chat. Per-chat upstream clients are keyed by it.
+    chat: str | None = None
     seq: int = field(default_factory=lambda: next(_seq))
 
 
 _inflight: dict[str, list[Front]] = {}
 
 
-def capture(server: str, fctx: Any, token: str | None, era_2026: bool) -> Front | None:
+def capture(
+    server: str, fctx: Any, token: str | None, era_2026: bool, chat: str | None = None
+) -> Front | None:
     """A :class:`Front` for the request *fctx* is serving (inside the request)."""
     try:
         rc = fctx.request_context
@@ -70,6 +75,7 @@ def capture(server: str, fctx: Any, token: str | None, era_2026: bool) -> Front 
             progress_token=progress,
             token=token,
             era_2026=era_2026,
+            chat=chat if chat is not None else token,
         )
     except (RuntimeError, AttributeError):
         return None
@@ -94,20 +100,20 @@ def in_flight(front: Front | None) -> Iterator[None]:
             _inflight.pop(front.server, None)
 
 
-def current(server: str, token: str | None = None) -> Front | None:
+def current(server: str, chat: str | None = None) -> Front | None:
     """The request *server*'s traffic belongs to: the most recent in flight
-    (for *token*'s chat when given)."""
+    (for *chat*'s group key when given — a per-chat client's own chat)."""
     stack = _inflight.get(server, [])
-    if token is not None:
-        stack = [f for f in stack if f.token == token]
-    elif len({f.token for f in stack}) > 1:
+    if chat is not None:
+        stack = [f for f in stack if f.chat == chat]
+    elif len({f.chat for f in stack}) > 1:
         # A shared client with calls from several chats in flight: nothing says
         # which one this traffic belongs to, and a wrong guess crosses chats.
         logger.warning(
             "'%s': traffic during calls from %d chats on a shared connection can't be "
             "routed to one of them; dropped (set isolate: true for this server)",
             server,
-            len({f.token for f in stack}),
+            len({f.chat for f in stack}),
         )
         return None
     if len(stack) > 1:

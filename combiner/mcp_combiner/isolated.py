@@ -780,7 +780,18 @@ class TokenKeyedStatefulClient:
 
         entry = REGISTRY.acquire(self._server_name, token, session)
         if entry is not None:
-            return entry.client
+            if entry.client.is_connected():
+                return entry.client
+            # Its upstream session ended underneath it (the server dropped it,
+            # a revoked token, a restart). A pinned client can't start a new
+            # session over its held context (fastmcp's nesting counter), so
+            # drop it and open a fresh one for this chat.
+            logger.info(
+                "isolated: %s session for token %s… ended; opening a fresh one",
+                self._server_name,
+                token[:8],
+            )
+            await REGISTRY.drop_dead(self._server_name, token)
 
         parked = REGISTRY.pop_parked(self._server_name, token)
         if isinstance(parked, ParkedSession):

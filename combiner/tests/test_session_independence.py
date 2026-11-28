@@ -492,7 +492,8 @@ class TestIsolatedUpstreamSessions:
         tools_path = write_tools_spec(tmp_path / "tools.json", _SPEC)
         mock = await procs.start_http_mock("mockup", tools_path=tools_path)
         cfg = write_servers_config(
-            tmp_path / "servers.json", {"mockup": http_mock_entry(mock.port)}
+            tmp_path / "servers.json",
+            {"mockup": {**http_mock_entry(mock.port), "isolate": False}},
         )
         combiner = await procs.start_combiner(cfg)
         await combiner.wait_server_state("mockup", ("ready",))
@@ -506,8 +507,9 @@ class TestIsolatedUpstreamSessions:
             assert await _text(cb, "mockup_greet", {"who": "b"}) == "Hello, b!"
 
         stats = await mock.stats()
-        # Default (non-isolated): both chats share the combiner's persistent
-        # upstream connection — a single upstream session serves both.
+        # isolate: false (handshake upstreams are per-chat by default): both
+        # chats share the combiner's persistent upstream connection — a single
+        # upstream session serves both.
         greet_sessions = {sid for sid in stats["session_calls"] if sid != "<none>"}
         assert stats["tool_calls"]["greet"] == 2
         assert len(greet_sessions) == 1, stats["session_calls"]

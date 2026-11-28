@@ -55,7 +55,6 @@ from mcp_combiner.config import (
 )
 from mcp_combiner.runtime import MAX_SSE_EVENT_BYTES
 from mcp_combiner.upstream_era import check_alive, client_mode, era_of
-from mcp_combiner.upstream_session import use_tolerant_session
 
 logger = logging.getLogger("mcp-combiner")
 
@@ -1190,18 +1189,9 @@ def _make_disconnected_client(
 
     transport = build_http_transport(srv)
 
-    # Forward-namespace this server's resource notifications to downstream clients.
-    # A persistent connection is one shared upstream session serving all chats, so
-    # updates broadcast (target=None); see mcp_combiner.notifications.
-    from mcp_combiner import asks
-    from mcp_combiner.notifications import attach_resource_forwarding
+    # One shared upstream session serving all chats: resource notifications
+    # broadcast (no target), and mid-call traffic routes to the chat whose call
+    # is in flight (mcp_combiner.fronts).
+    from mcp_combiner import upstream_clients
 
-    client = Client(
-        transport,
-        auth=auth,
-        mode=client_mode(name),
-        **asks.client_kwargs(era_of(name) == "2026"),
-    )
-    use_tolerant_session(client, name)
-    attach_resource_forwarding(client, name)
-    return client
+    return upstream_clients.build(name, transport, mode=client_mode(name), auth=auth)

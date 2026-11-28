@@ -134,13 +134,26 @@ def build(
     target: Any = None,
     **extra: Any,
 ) -> Client[Any]:
-    """A plain upstream client for *server*, every handler passed in (routed
-    to *token*'s chat for a per-chat client)."""
+    """The one way the combiner makes an upstream client: a plain
+    ``fastmcp.Client`` with every handler passed to the constructor.
+
+    Questions (elicitation / sampling / roots) depend on the upstream's era:
+    a 2026 upstream asks by returning ``InputRequiredResult``, which fastmcp's
+    proxy answers through these callbacks inside the client's request, so they
+    are :mod:`mcp_combiner.asks`' (which keep the URL re-poll and round-cap
+    rules); a handshake upstream asks mid-call on the receive loop, so they
+    route through :mod:`mcp_combiner.fronts`. Progress, logs and resource
+    notifications route the same way for both; for a per-chat client, to
+    *token*'s chat and its connection *target*.
+    """
+    from mcp_combiner import asks
     from mcp_combiner.upstream_session import use_tolerant_session
 
-    client: Client[Any] = Client(
-        transport, mode=mode, **handlers(server, token=token, target=target), **extra
-    )
+    kwargs = handlers(server, token=token, target=target)
+    if mode not in ("legacy", "auto"):  # an explicit 2026 revision
+        kwargs.update(asks.client_kwargs(True))
+    kwargs.update(extra)
+    client: Client[Any] = Client(transport, mode=mode, **kwargs)
     use_tolerant_session(client, server)
     return client
 
@@ -234,14 +247,24 @@ def connection_closed(exc: BaseException) -> bool:
 
     from mcp_combiner.toolcache import _is_transport_dead
 
-    seen: BaseException | None = exc
-    while seen is not None:
-        if isinstance(seen, MCPError) and seen.error.code == CONNECTION_CLOSED:
-            return True
-        if _is_transport_dead(seen):
-            return True
-        seen = seen.__cause__ or seen.__context__
-    return False
+    return any(
+        (isinstance(e, MCPError) and e.error.code == CONNECTION_CLOSED) or _is_transport_dead(e)
+        for e in exception_chain(exc)
+    )
+
+
+def exception_chain(exc: BaseException) -> list[BaseException]:
+    """*exc* and everything it wraps (``__cause__``, else ``__context__``),
+    each once: a chain can loop back on itself, and walking it without this
+    guard spins forever — synchronously, freezing the event loop."""
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        chain.append(cur)
+        cur = cur.__cause__ or cur.__context__
+    return chain
 
 
 async def reset_server(server: str) -> bool:
@@ -256,8 +279,12 @@ async def reset_server(server: str) -> bool:
     return True
 
 
-async def pin(client: Client[Any]) -> None:
+async def pin(client: Client[Any], timeout: float | None = None) -> None:
     """Keep *client* connected across the proxy's per-call contexts: enter it
-    once and never exit (``Client.close()`` forces the disconnect)."""
+    once and never exit (``Client.close()`` forces the disconnect). Bounded:
+    an upstream that is down or mid-restart fails the connect (the caller
+    drops the client; the next call tries again) instead of hanging it."""
+    from mcp_combiner.connections import _CONNECT_TIMEOUT
+
     enter = cast(Callable[[], Awaitable[Any]], client.__aenter__)  # fastmcp: untyped
-    await enter()
+    await asyncio.wait_for(enter(), timeout=timeout or _CONNECT_TIMEOUT)
