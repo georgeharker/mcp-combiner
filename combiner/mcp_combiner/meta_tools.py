@@ -410,6 +410,9 @@ def register_meta_tools(
         # its grace period if no other client still references it. No-op for
         # non-sharedserver servers.
         await proc_manager.ensure_stopped(server_name)
+        from mcp_combiner import upstream_clients
+
+        await upstream_clients.close_server(server_name)
 
         # Remove the providers this server's mount added (tracked by identity
         # in the mount registry — see mcp_combiner.mounts).
@@ -461,6 +464,9 @@ def register_meta_tools(
         if conn_manager.has_connection(server_name):
             await conn_manager.disconnect(server_name)
         await proc_manager.ensure_stopped(server_name)
+        from mcp_combiner import upstream_clients
+
+        await upstream_clients.close_server(server_name)
         drop_server_providers(combiner, server_name)
         # Per-chat isolated sessions/processes die AFTER the provider drop
         # (same ordering rationale as disable/restart: a call still in flight

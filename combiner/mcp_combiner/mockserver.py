@@ -668,6 +668,17 @@ class MockServer:
                 )
             return f"elicit-url: {result.action}"
 
+        @mcp_srv.tool(
+            name="mock__progress",
+            description="Reports progress 1..steps and logs one message per step, then returns.",
+        )
+        async def mock__progress(ctx: Context, steps: int = 3) -> str:
+            for i in range(1, steps + 1):
+                await ctx.report_progress(i, steps, f"step {i}")
+                await ctx.info(f"mock progress step {i}")
+                await asyncio.sleep(0.02)
+            return f"progress: {steps} steps"
+
         @mcp_srv.tool(name="mock__sample", description="Handshake: asks the client to sample.")
         async def mock__sample(ctx: Context) -> str:
             result = await ctx.session.create_message(

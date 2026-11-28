@@ -295,6 +295,16 @@ async def bridged_roots_handler(context: Any) -> RootsList:
     raise RuntimeError("The client did not answer the roots request")
 
 
+def held_for(token: str | None, request_id: object) -> HeldCall | None:
+    """The held call for a 2026 client's request, by chat token and request id."""
+    return _by_origin.get((token or None, str(request_id)))
+
+
+async def park(held: HeldCall, kind: str, request: InputRequest) -> InputResponse | None:
+    """Hand *request* to *held*'s client (see :func:`_park`)."""
+    return await _park(held, kind, request)
+
+
 def _held_for_current_request() -> HeldCall | None:
     try:
         rc = get_context().request_context

@@ -28,7 +28,7 @@ from fastmcp.server.providers.proxy import (
 )
 
 from mcp_combiner.auth import build_auth
-from mcp_combiner.config import CombinerConfig, ServerConfig
+from mcp_combiner.config import CombinerConfig, ServerConfig, Transport
 from mcp_combiner.connections import (
     AuthenticationError,
     ConnectionManager,
@@ -120,6 +120,21 @@ def _create_server_proxy(config: CombinerConfig, name: str, srv: ServerConfig) -
         )
         factory = forwarding_factory(_create_client_factory(client), name, per_chat=False)
         return FastMCPProxy(client_factory=factory, name=name, provider_error_strategy=PROXY_ERRORS)
+
+    if srv.transport == Transport.STDIO and srv.command:
+        # Spike (option B): one persistent plain client the combiner builds,
+        # handlers passed in, instead of fastmcp's per-request ProxyClient clone.
+        from mcp_combiner import upstream_clients
+        from mcp_combiner.config import _interpolate_dict, _interpolate_list, _interpolate_str
+
+        holder = upstream_clients.persistent_stdio(
+            name,
+            _interpolate_str(srv.command),
+            _interpolate_list(srv.args),
+            _interpolate_dict(srv.env) if srv.env else None,
+            client_mode(name),
+        )
+        return FastMCPProxy(client_factory=holder, name=name, provider_error_strategy=PROXY_ERRORS)
 
     # No auth — the config-dict path (stdio, and any HTTP/SSE without a persistent
     # connection). _create_client_factory(dict) builds a ProxyClient factory with a

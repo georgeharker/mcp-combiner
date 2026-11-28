@@ -1,0 +1,131 @@
+"""Spike (option B): non-isolated stdio upstreams through a persistent plain
+client the combiner builds (mcp_combiner.upstream_clients), with mid-call
+traffic routed by mcp_combiner.fronts — not fastmcp's ProxyClient."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import ProcFactory, mockserver_argv
+from fakes import content_text
+from fastmcp import Client
+from fastmcp.client.elicitation import ElicitResult
+
+from mcp_combiner.era import OFFER_2026_ENV
+from mcp_combiner.runtime import CLIENT_CONNECT_MODE
+
+pytestmark = pytest.mark.e2e
+
+ANSWER: dict[str, Any] = {"environment": "prod", "confirm": True, "ticket": "T-1", "replicas": 3}
+
+
+async def _combiner(procs: ProcFactory, tmp_path: Path, *, offer_2026: bool = False) -> Any:
+    argv = mockserver_argv("mockup", "stdio") + ["--era-asks"]
+    config = tmp_path / "servers.json"
+    config.write_text(
+        json.dumps({"mcpServers": {"mockup": {"command": argv[0], "args": argv[1:]}}})
+    )
+    combiner = await procs.start_combiner(
+        config,
+        env={OFFER_2026_ENV: "1"} if offer_2026 else None,
+        extra_args=["--log-file", str(tmp_path / "combiner.log")],
+    )
+    await combiner.wait_server_state("mockup", ("ready",), timeout=60.0)
+    return combiner
+
+
+def _echo(result: Any) -> dict[str, Any]:
+    text = content_text(result)
+    assert text.startswith("elicit: "), text[:200]
+    return dict(json.loads(text.removeprefix("elicit: ")))
+
+
+async def test_a_handshake_client_is_asked_live(procs: ProcFactory, tmp_path: Path) -> None:
+    combiner = await _combiner(procs, tmp_path)
+    asked: list[str] = []
+
+    async def answer(message: str, response_type: Any, params: Any, context: object) -> Any:
+        asked.append(message)
+        return ANSWER
+
+    url = f"{combiner.mcp_url}/chat-uc-0001"
+    async with Client(url, elicitation_handler=answer, mode=CLIENT_CONNECT_MODE) as c:
+        payload = _echo(await c.call_tool("mockup_mock__elicit_form", {}))
+    assert payload == {"action": "accept", "content": ANSWER}
+    assert asked and "Deploy confirmation" in asked[0]
+    assert "persistent client connected" in (tmp_path / "combiner.log").read_text()
+
+
+async def test_a_2026_client_gets_a_held_call(procs: ProcFactory, tmp_path: Path) -> None:
+    combiner = await _combiner(procs, tmp_path, offer_2026=True)
+
+    async def decline(message: str, response_type: Any, params: Any, context: object) -> Any:
+        return ElicitResult(action="decline")
+
+    async with Client(f"{combiner.mcp_url}/chat-uc-0002", elicitation_handler=decline) as c:
+        payload = _echo(await c.call_tool("mockup_mock__elicit_form", {}))
+    assert payload["action"] == "decline"
+
+
+async def test_progress_and_logs_reach_the_calling_client(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    combiner = await _combiner(procs, tmp_path)
+    seen: list[float] = []
+    logs: list[str] = []
+
+    async def on_progress(progress: float, total: float | None, message: str | None) -> None:
+        seen.append(progress)
+
+    async def on_log(message: Any) -> None:
+        logs.append(str(message.data))
+
+    url = f"{combiner.mcp_url}/chat-uc-0003"
+    async with Client(url, log_handler=on_log, mode=CLIENT_CONNECT_MODE) as c:
+        result = await c.call_tool(
+            "mockup_mock__progress", {"steps": 3}, progress_handler=on_progress
+        )
+    assert content_text(result) == "progress: 3 steps"
+    assert seen == [1, 2, 3]
+    assert any("mock progress step 3" in line for line in logs), logs
+
+
+async def test_two_chats_at_once_never_get_each_others_question(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    """Two chats asking at once on one shared stdio client: nothing says which
+    call a question belongs to, so it is declined rather than routed to the
+    wrong chat. Each chat sees either its own answer or a cancel, never the
+    other chat's."""
+    combiner = await _combiner(procs, tmp_path)
+
+    def answerer(name: str) -> Any:
+        async def answer(message: str, response_type: Any, params: Any, context: object) -> Any:
+            await asyncio.sleep(0.3)  # overlap the two calls
+            return {**ANSWER, "ticket": name}
+
+        return answer
+
+    a = Client(
+        f"{combiner.mcp_url}/chat-uc-aaaa",
+        elicitation_handler=answerer("a"),
+        mode=CLIENT_CONNECT_MODE,
+    )
+    b = Client(
+        f"{combiner.mcp_url}/chat-uc-bbbb",
+        elicitation_handler=answerer("b"),
+        mode=CLIENT_CONNECT_MODE,
+    )
+    async with a, b:
+        ra, rb = await asyncio.gather(
+            a.call_tool("mockup_mock__elicit_form", {}),
+            b.call_tool("mockup_mock__elicit_form", {}),
+        )
+    for name, result in (("a", ra), ("b", rb)):
+        payload = _echo(result)
+        assert payload["action"] == "cancel" or payload["content"]["ticket"] == name, payload
+    assert "can't be routed" in (tmp_path / "combiner.log").read_text()

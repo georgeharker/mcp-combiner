@@ -196,9 +196,11 @@ def _unsupported(what: str) -> ToolError:
 
 
 async def ask_live(
-    fctx: Context, request: mt.InputRequest, *, elicitation_id: str | None = None
+    fctx: Context | Any, request: mt.InputRequest, *, elicitation_id: str | None = None
 ) -> mt.InputResponse:
-    """Put one upstream input request to the handshake-era client."""
+    """Put one upstream input request to the handshake-era client. *fctx* is
+    the request's ``Context``, or anything with its ``session`` and
+    ``request_id`` (a :class:`mcp_combiner.fronts.Front`)."""
     session = fctx.session
     caps = session.client_capabilities
     if isinstance(request, mt.ElicitRequest):

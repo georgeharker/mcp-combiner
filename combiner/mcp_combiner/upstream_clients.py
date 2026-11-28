@@ -1,0 +1,243 @@
+"""Upstream clients the combiner builds itself (spike: option B).
+
+Plain ``fastmcp.Client`` instances, with every handler passed to the
+constructor, so nothing is patched after construction and fastmcp has nothing
+to re-bind. They replace fastmcp's ``ProxyClient`` / ``StatefulProxyClient``
+(and the private hooks the combiner used to steer them) behind a public
+``ProxyProvider``. An upstream's mid-call traffic is routed to the client
+request it belongs to through :mod:`mcp_combiner.fronts`:
+
+- elicitation / sampling / roots: a 2026 client's request parks the question
+  on its held call (:mod:`mcp_combiner.heldcalls`); a handshake client is
+  asked live (:func:`mcp_combiner.asks.ask_live`);
+- progress and log messages: forwarded to that request;
+- resource notifications: :class:`mcp_combiner.notifications._ResourceNotifyHandler`.
+
+:class:`PersistentClient` keeps one such client connected for a server and
+hands it to ``ProxyProvider`` (fastmcp's ``Client`` is reentrant: a call's
+``async with`` nests inside the connection held here).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+from typing import Any
+
+import mcp.types as mt
+from fastmcp import Client
+from fastmcp.client.logging import LogMessage
+from fastmcp.client.transports import ClientTransport
+
+from mcp_combiner import fronts
+
+logger = logging.getLogger("mcp-combiner")
+
+
+def _front(server: str, token: str | None) -> fronts.Front | None:
+    return fronts.current(server, token)
+
+
+async def _ask(
+    server: str, token: str | None, kind: str, request: mt.InputRequest
+) -> mt.InputResponse | None:
+    """Put *request* to the client request in flight for *server*."""
+    from mcp_combiner import asks, heldcalls
+
+    front = _front(server, token)
+    if front is None:
+        logger.info("'%s' asked for input with no client request in flight; declining", server)
+        return None
+    if front.era_2026:
+        held = heldcalls.held_for(front.token, front.request_id)
+        if held is None:
+            return None
+        return await heldcalls.park(held, kind, request)
+    return await asks.ask_live(front, request)
+
+
+def handlers(server: str, *, token: str | None = None) -> dict[str, Any]:
+    """``fastmcp.Client`` keyword arguments routing *server*'s traffic to the
+    client request in flight (for *token*'s chat, on a per-chat client)."""
+    from mcp_combiner.notifications import _ResourceNotifyHandler
+
+    async def elicitation(
+        message: str, response_type: type, params: mt.ElicitRequestParams, context: Any
+    ) -> mt.ElicitResult:
+        answer = await _ask(server, token, "elicit", mt.ElicitRequest(params=params))
+        return answer if isinstance(answer, mt.ElicitResult) else mt.ElicitResult(action="cancel")
+
+    async def sampling(
+        messages: list[mt.SamplingMessage], params: mt.CreateMessageRequestParams, context: Any
+    ) -> mt.CreateMessageResult | mt.CreateMessageResultWithTools:
+        answer = await _ask(server, token, "sample", mt.CreateMessageRequest(params=params))
+        if isinstance(answer, mt.CreateMessageResult | mt.CreateMessageResultWithTools):
+            return answer
+        raise RuntimeError("The client did not answer the sampling request")
+
+    async def roots(context: Any) -> list[mt.Root]:
+        answer = await _ask(server, token, "roots", mt.ListRootsRequest())
+        if isinstance(answer, mt.ListRootsResult):
+            return list(answer.roots)
+        raise RuntimeError("The client did not answer the roots request")
+
+    async def progress(value: float, total: float | None, message: str | None) -> None:
+        front = _front(server, token)
+        if front is None or front.progress_token is None:
+            return
+        with contextlib.suppress(Exception):
+            await front.session.send_progress_notification(
+                progress_token=front.progress_token,
+                progress=value,
+                total=total,
+                message=message,
+                related_request_id=str(front.request_id),
+            )
+
+    async def log(message: LogMessage) -> None:
+        front = _front(server, token)
+        if front is None:
+            return
+        data = message.data
+        if isinstance(data, dict) and isinstance(data.get("msg"), str):
+            text: Any = data["msg"]
+        else:
+            text = data if isinstance(data, str) else json.dumps(data)
+        with contextlib.suppress(Exception):
+            await front.session.send_log_message(
+                level=message.level,
+                data=text,
+                logger=message.logger,
+                related_request_id=front.request_id,
+            )
+
+    return {
+        "elicitation_handler": elicitation,
+        "sampling_handler": sampling,
+        "roots": roots,
+        "progress_handler": progress,
+        "log_handler": log,
+        "message_handler": _ResourceNotifyHandler(server),
+    }
+
+
+def build(server: str, transport: ClientTransport, *, mode: str, **extra: Any) -> Client[Any]:
+    """A plain upstream client for *server*, every handler passed in."""
+    from mcp_combiner.upstream_session import use_tolerant_session
+
+    client: Client[Any] = Client(transport, mode=mode, **handlers(server), **extra)
+    use_tolerant_session(client, server)
+    return client
+
+
+class PersistentClient:
+    """One connected client for a server, (re)connected on demand.
+
+    The factory to hand ``ProxyProvider``: it returns the connected client,
+    connecting first when it isn't (first use, or after the process died).
+    """
+
+    def __init__(self, server: str, make: Any) -> None:
+        self._server = server
+        self._make = make
+        self._client: Client[Any] | None = None
+        self._stack: contextlib.AsyncExitStack | None = None
+        self._lock = asyncio.Lock()
+
+    async def __call__(self) -> Client[Any]:
+        client = self._client
+        if client is not None and client.is_connected():
+            return client
+        async with self._lock:
+            client = self._client
+            if client is not None and client.is_connected():
+                return client
+            await self._drop()
+            client = self._make()
+            if not isinstance(client, Client):
+                raise TypeError(f"upstream client factory for '{self._server}' returned {client!r}")
+            stack = contextlib.AsyncExitStack()
+            await stack.enter_async_context(client)
+            self._client, self._stack = client, stack
+            logger.info("Upstream '%s': persistent client connected", self._server)
+            return client
+
+    async def _drop(self) -> None:
+        stack, self._stack, self._client = self._stack, None, None
+        if stack is not None:
+            with contextlib.suppress(Exception):
+                await stack.aclose()
+
+    async def close(self) -> None:
+        async with self._lock:
+            await self._drop()
+
+
+#: The persistent clients this process holds, by server (closed on stop/remount).
+_persistent: dict[str, PersistentClient] = {}
+
+
+def persistent_stdio(
+    server: str, command: str, args: list[str], env: dict[str, str] | None, mode: str
+) -> PersistentClient:
+    """The persistent client for a non-isolated stdio *server* (replacing, and
+    closing, any earlier one)."""
+    from fastmcp.client.transports import StdioTransport
+
+    def make() -> Client[Any]:
+        return build(server, StdioTransport(command=command, args=args, env=env), mode=mode)
+
+    close_server_soon(server)
+    holder = PersistentClient(server, make)
+    _persistent[server] = holder
+    return holder
+
+
+def close_server_soon(server: str) -> None:
+    """Close *server*'s persistent client, if it has one (stop / remount)."""
+    holder = _persistent.pop(server, None)
+    if holder is None:
+        return
+    try:
+        asyncio.get_running_loop().create_task(holder.close(), name=f"close-{server}")
+    except RuntimeError:
+        pass
+
+
+async def close_server(server: str) -> None:
+    holder = _persistent.pop(server, None)
+    if holder is not None:
+        await holder.close()
+
+
+def connection_closed(exc: BaseException) -> bool:
+    """Whether *exc* (or anything it wraps) is the upstream's connection closing:
+    the SDK's CONNECTION_CLOSED error, or a dead transport. A plain client keeps
+    reporting is_connected() after its stdio process dies, so this is the signal."""
+    from mcp.shared.exceptions import MCPError
+    from mcp.types import CONNECTION_CLOSED
+
+    from mcp_combiner.toolcache import _is_transport_dead
+
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, MCPError) and seen.error.code == CONNECTION_CLOSED:
+            return True
+        if _is_transport_dead(seen):
+            return True
+        seen = seen.__cause__ or seen.__context__
+    return False
+
+
+async def reset_server(server: str) -> bool:
+    """Drop *server*'s connected persistent client (its process died) so the
+    next call connects afresh. Returns whether there was one to drop."""
+    holder = _persistent.get(server)
+    if holder is None:
+        return False
+    async with holder._lock:
+        await holder._drop()
+    logger.warning("Upstream '%s': connection closed; reconnecting on the next call", server)
+    return True
