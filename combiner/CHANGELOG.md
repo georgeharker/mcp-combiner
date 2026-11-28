@@ -4,6 +4,133 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [Unreleased]
+
+### Added
+
+- **`combiner__server_instructions(server)`** returns an upstream server's own
+  instructions: the guidance it sends MCP clients at `initialize`, or in
+  `server/discover` on the 2026 revision. They're captured as each upstream
+  session connects (stdio, HTTP, isolated, either revision) and served only
+  for servers the calling chat can see. The combiner still doesn't merge them
+  into its own instructions: those are sent once at connect, before upstreams
+  are up, and every server's guidance in every chat would be large. Its own
+  instructions, and the plugins' `instructions.txt`, now point at the tool.
+
+## [0.26.3] — 2026-11-24
+
+No combiner changes. This release is the Pi extension: reconnecting after
+the combiner goes away retries for 15 s instead of 3 s; see
+`plugins/pi/CHANGELOG.md`.
+
+## [0.26.2] — 2026-11-24
+
+### Security
+
+- **Dependency updates for critical CVEs** (lock-only; nothing else in the
+  lock moves): pyjwt 2.12.1 → 2.14.0, cryptography 46.0.5 → 46.0.7, anyio
+  4.12.1 → 4.14.2. All three are transitive (via mcp, authlib/joserfc,
+  starlette/httpx2).
+
+## [0.26.1] — 2026-11-24
+
+No combiner changes. This release fixes the Pi extension: starting a
+subagent disconnected the chat that started it, and a subagent quitting
+released the combiner for the whole pi process. See
+`plugins/pi/CHANGELOG.md`.
+
+## [0.26.0] — 2026-11-24
+
+### Changed — breaking
+
+- **Server profiles are now *collections*.** They overlap: a server can be in
+  several, and any one that's on runs it. "Profile" suggested mutually
+  exclusive modes. Rename in your config:
+  - the top-level `"profiles"` block → `"collections"`;
+  - each server's `"profiles": [...]` → `"collections": [...]`;
+  - `MCP_COMBINER_PROFILES` → `MCP_COMBINER_COLLECTIONS`.
+
+  The tools are `combiner__collections` / `combiner__enable_collection` /
+  `combiner__disable_collection`, and the CLI is `mcp-combiner collection
+  list|enable|disable`. There are no aliases. A config that still says
+  `profiles` fails to load with an error naming the new key.
+
+### Added
+
+- **A chat can turn a collection on or off for itself.**
+  `combiner__session_enable_collection` / `_disable_collection` /
+  `_reset_collection`. Turning one on in a chat starts its servers if they
+  weren't running; only the chats that want them see them, and they stop
+  once nothing does. Turning one off hides its servers from that chat only.
+  - A per-chat toggle of a single server wins over the chat's collections.
+  - A global `combiner__disable_server` wins over every chat.
+  - Also available on the token route (`collection_on` / `collection_off` /
+    `collection_unset`, `collections: {name: true|false|null}`) and in the CLI
+    (`mcp-combiner session enable-collection|disable-collection|reset-collection
+    <name> --token <t>`).
+  - A tokened chat keeps its collections across reconnects and sanctioned
+    restarts (they ride the handover). A tokenless chat's go with its session.
+  - `combiner__collections` and `combiner__session_status` show what the
+    calling chat sees.
+  - A chat that's gone (no connection and no requests for the isolation
+    grace plus park TTL, about an hour by default) has its collections
+    forgotten. Only that chat's vote goes: a server another chat or a global
+    setting still wants keeps running.
+- **Neovim plugin:** `/mcp-collection` turns a collection on or off for the
+  current chat. CodeCompanion HTTP-adapter chats now take their tools from
+  their own per-chat combiner client: servers only some chats see are
+  registered once, and each chat's tool groups follow its own list.
+
+### Fixed
+
+- **Neovim plugin:** turning a server off for one chat no longer unregisters
+  it for every chat (new chats lost it until the next re-registration).
+  Removing a chat's tool group also works now. It called a method that
+  doesn't exist, and a `pcall` hid the error, so the group never left the
+  chat.
+- `mcp-combiner session` no longer calls its per-chat verbs "WIP"; they have
+  applied live since the token store became canonical.
+
+## [0.25.0] — 2026-11-22
+
+### Added
+
+- **Every kind of input question is bridged across MCP protocol revisions.**
+  Before, only form questions crossed between a handshake-era side and a
+  2026-07-28 side, and only on tool calls. Now URL questions, sampling and roots
+  cross as well, in both directions, on tool calls, resource reads and prompts.
+  A URL the user agreed to open isn't asked again while the browser step runs:
+  the combiner re-polls the server for up to `MCP_COMBINER_URL_ASK_WAIT` seconds
+  (default 300), then returns `-32042` so the client can call again. A 2026
+  client gets an upstream's `-32042`, or the combiner's own OAuth link, as a URL
+  question.
+- Mock server `--era-asks`: one fixture per kind of question in each revision.
+
+### Changed
+
+- **An upstream's own `-32042` (URL elicitation required) reaches the client as
+  itself.** It used to become a tool error saying "URL elicitation required",
+  without the URL. A client that declared URL-mode elicitation now gets the
+  real `-32042` with the URL, as it would over a direct connection. Any other
+  client gets a tool error that includes the link to open.
+
+### Fixed
+
+- **A 2026 client, a 2026 server and a consent prompt no longer loop.**
+  The retry that answered "Allow once" carried the combiner's own consent state
+  on to the server, which rejected it (`Invalid or expired requestState`). Had
+  it got through, the server's own question would have triggered consent again.
+  A server's `requestState` now reaches 2026 clients wrapped as
+  `up:<server>:<state>`. The combiner's own continuations never go upstream, and
+  a state can't be replayed against another server.
+
+## [0.24.5] — 2026-11-21
+
+No combiner changes. This release is the Pi extension (startup typing freeze
+fixed, cold-start connect, a turn waits for tools, automatic reconnect and
+respawn of the combiner) and a sharedserver >= 0.9.6 requirement in the Pi,
+OpenCode and Claude plugins; see `plugins/pi/CHANGELOG.md`.
+
 ## [0.24.4] — 2026-11-20
 
 ### Fixed

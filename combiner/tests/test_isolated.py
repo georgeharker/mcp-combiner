@@ -25,14 +25,14 @@ from mcp_combiner.resume_transport import ResumableStreamableHttpTransport
 
 
 class FakeClient:
-    """Duck-typed stand-in: transport + disconnect + initialize_result."""
+    """Duck-typed stand-in: transport + close + initialize_result."""
 
     def __init__(self, transport: Any = None) -> None:
         self.transport = transport
         self.initialize_result = None
         self.disconnected = False
 
-    async def _disconnect(self, force: bool = False) -> None:
+    async def close(self) -> None:
         self.disconnected = True
 
 

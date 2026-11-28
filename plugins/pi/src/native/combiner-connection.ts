@@ -109,8 +109,59 @@ function ncDbg(s: string): void {
 
 // Keep in sync with plugins/pi/package.json "version": scripts/bump-version.sh stamps
 // this line alongside the package files (the string is what this client declares).
-const CLIENT_INFO = { name: "pi-mcp-combiner", version: "0.24.4" }
+const CLIENT_INFO = { name: "pi-mcp-combiner", version: "0.26.3" }
 const CONNECT_TIMEOUT_MS = 8_000
+
+/** Retry schedule for a REFUSED connect (nothing listening on the port yet). The
+ *  combiner's launcher, `sharedserver use`, returns once the process is launched,
+ *  not once it listens, and a combiner another client launched a moment ago may
+ *  still be booting. So a refused connect right after an attach is expected, and
+ *  this retry is what waits for the port. Backoff doubles from `firstMs` to `maxMs`
+ *  within `budgetMs` until the first successful connect; after that, a refused
+ *  connect means the combiner went away (a restart, or it's down), so callers (tool
+ *  calls, footer refreshes) wait `reconnectBudgetMs`: long enough to ride out a
+ *  restart (a combiner mounts every server before it listens, which can take
+ *  several seconds), so a restart doesn't surface as a failure. A call made while
+ *  the combiner is really down therefore waits that long before failing. Other
+ *  errors (timeouts, HTTP errors) are not retried here. */
+export type ConnectRetry = { budgetMs: number; reconnectBudgetMs: number; firstMs: number; maxMs: number }
+const DEFAULT_CONNECT_RETRY: ConnectRetry = { budgetMs: 15_000, reconnectBudgetMs: 15_000, firstMs: 100, maxMs: 1_000 }
+
+/** Staying connected on its own (setAutoReconnect): after a dropped connection,
+ *  reconnect after `dropMs`, doubling to `dropMaxMs` while connections keep dropping
+ *  within `stableMs` of connecting (a combiner that accepts and then closes must not
+ *  be hammered). After a failed connect, try again in the background after
+ *  `failMs`, doubling to `failMaxMs`, until it succeeds or the connection is closed. */
+export type AutoReconnect = { dropMs: number; dropMaxMs: number; stableMs: number; failMs: number; failMaxMs: number }
+const DEFAULT_AUTO_RECONNECT: AutoReconnect = {
+    dropMs: 500,
+    dropMaxMs: 30_000,
+    stableMs: 10_000,
+    failMs: 1_000,
+    failMaxMs: 10_000,
+}
+
+/** The liveness check's answer (NativeCombinerConnection.setLivenessCheck). */
+export type Liveness = "alive" | "gone" | "relaunched"
+
+/** True for a connect refused at the socket (Node's fetch: TypeError "fetch failed"
+ *  whose cause chain carries code ECONNREFUSED). */
+export function isConnectionRefused(e: unknown): boolean {
+    let cur: unknown = e
+    for (let depth = 0; depth < 5 && typeof cur === "object" && cur !== null; depth++) {
+        if ((cur as { code?: unknown }).code === "ECONNREFUSED") return true
+        cur = (cur as { cause?: unknown }).cause
+    }
+    return false
+}
+
+/** setTimeout as a promise, unref'd so a pending retry never holds pi open. */
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+        const t = setTimeout(resolve, ms)
+        t.unref?.()
+    })
+}
 const LIST_CACHE_MS = 5_000
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -153,11 +204,114 @@ export class NativeCombinerConnection implements CombinerConnection {
      *  StreamableHttpTransport). Injection lets tests drive the connection over an
      *  in-memory pair instead of HTTP. */
     private readonly transportFactory: ((url: URL) => McpTransport) | undefined
+    private readonly retry: ConnectRetry
+    /** Resolved once the combiner has been attached (launched, or found running).
+     *  Every connect waits on it, so a connect never races the launch. Unset when
+     *  someone else owns the combiner (host-owned / unmanaged): nothing to wait for. */
+    private startGate: Promise<void> | undefined
+    /** Between refused-connect retries (CombinerProcess.onRefused): "alive" keeps
+     *  retrying; "gone" stops now instead of waiting out the budget; "relaunched"
+     *  (a dead combiner was respawned) keeps retrying with the cold-start budget. */
+    private livenessCheck: (() => Promise<Liveness>) | undefined
+    /** Set by the first successful connect; switches refused-connect retries to the
+     *  short reconnect budget (see ConnectRetry). */
+    private everConnected = false
+    /** Auto-reconnect (see AutoReconnect): off until setAutoReconnect(); `closed`
+     *  (close()) stops it for good. */
+    private auto: AutoReconnect | undefined
+    private closed = false
+    private reconnectTimer: ReturnType<typeof setTimeout> | undefined
+    private dropDelayMs = 0
+    private failDelayMs = 0
+    private connectedAt = 0
+    /** Consecutive failed connects: only the first of an outage is reported. */
+    private failStreak = 0
 
-    constructor(conn: ResolvedConnection, log: LogFn, opts?: { transportFactory?: (url: URL) => McpTransport }) {
+    constructor(
+        conn: ResolvedConnection,
+        log: LogFn,
+        opts?: { transportFactory?: (url: URL) => McpTransport; retry?: ConnectRetry; autoReconnect?: AutoReconnect },
+    ) {
         this.conn = conn
         this.log = log
         this.transportFactory = opts?.transportFactory
+        this.retry = opts?.retry ?? DEFAULT_CONNECT_RETRY
+        this.autoDefaults = opts?.autoReconnect ?? DEFAULT_AUTO_RECONNECT
+    }
+    private readonly autoDefaults: AutoReconnect
+
+    /** Keep this connection up on its own: reconnect after a drop, and retry a failed
+     *  connect in the background (see AutoReconnect). index.ts turns it on per
+     *  extension instance; close() turns it off for good. */
+    setAutoReconnect(on: boolean): void {
+        this.auto = on ? this.autoDefaults : undefined
+        if (!on) this.clearReconnectTimer()
+    }
+
+    /** Reconnect now, e.g. because the combiner process went away (CombinerProcess's
+     *  watch). A connect already in progress is left alone: its refused-connect
+     *  retry asks the same questions, and a reset would throw away its budget. */
+    reconnect(reason: string): void {
+        if (this.closed || this.state === "connecting") return
+        void this.reset(reason).then(() => {
+            if (!this.closed) void this.ensureConnected().catch(() => undefined)
+        })
+    }
+
+    /** The user's "connect now" (/mcp-combiner connect): skip any background
+     *  backoff and connect right away, with the cold-start retry budget (the user
+     *  may just have started the combiner). Connected already: a no-op. A connect
+     *  in progress: wait for it. Resolves to the client, or rejects with the
+     *  reason; a failure goes back to background retrying as usual. */
+    async connectNow(): Promise<McpClient> {
+        if (this.closed) throw new Error("the combiner connection is closed (session ended)")
+        if (this.client) return this.client
+        if (this.connecting) return this.connecting
+        this.clearReconnectTimer()
+        this.failDelayMs = 0
+        this.dropDelayMs = 0
+        this.everConnected = false // the full cold-start budget
+        return this.ensureConnected()
+    }
+
+    /** Undo close() for a host that reuses the extension instance across sessions
+     *  (pi 1.6 doesn't; harmless when nothing was closed). */
+    reopen(): void {
+        this.closed = false
+    }
+
+    /** Session shutdown / reload teardown: stop auto-reconnect for good and drop the
+     *  connection. Nothing reconnects this instance afterwards (until reopen()). */
+    async close(reason: string): Promise<void> {
+        this.closed = true
+        this.auto = undefined
+        this.clearReconnectTimer()
+        await this.reset(reason)
+    }
+
+    private clearReconnectTimer(): void {
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+        this.reconnectTimer = undefined
+    }
+
+    /** Schedule a background reconnect after `delayMs` (one at a time; unref'd). */
+    private scheduleReconnect(delayMs: number): void {
+        if (!this.auto || this.closed || this.reconnectTimer) return
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = undefined
+            if (this.auto && !this.closed) void this.ensureConnected().catch(() => undefined)
+        }, delayMs)
+        this.reconnectTimer.unref?.()
+    }
+
+    /** Make every connect wait for `gate` (the manage half's attach). */
+    setStartGate(gate: Promise<void>): void {
+        this.startGate = gate
+    }
+
+    /** Install the between-retries liveness check (see livenessCheck). */
+    setLivenessCheck(check: () => Promise<Liveness>): void {
+        this.livenessCheck = check
     }
 
     setHooks(hooks: ConnectionHooks): void {
@@ -184,6 +338,11 @@ export class NativeCombinerConnection implements CombinerConnection {
             return false
         }
         this.conn = conn
+        // A different combiner: the first-connect budget and a fresh outage record.
+        this.everConnected = false
+        this.failStreak = 0
+        this.failDelayMs = 0
+        this.dropDelayMs = 0
         void this.reset("connection rebound (session config changed)")
         return true
     }
@@ -193,6 +352,52 @@ export class NativeCombinerConnection implements CombinerConnection {
         if (this.token === token) return
         this.token = token
         void this.reset("token changed")
+    }
+
+    /** Wait for the attach, then connect, retrying a REFUSED connect on the
+     *  ConnectRetry schedule. Stops retrying when the budget is spent, a reset
+     *  supersedes this connect, or the liveness check says the combiner is gone;
+     *  the last error is rethrown for ensureConnected's failure path. */
+    private async connectWithRetry(attempt: () => Promise<McpClient>, genAtStart: number): Promise<McpClient> {
+        if (this.startGate) await this.startGate
+        // A reset while we waited at the gate (token or config changed) makes this
+        // connect stale: don't open a session for the old token.
+        if (this.generation !== genAtStart) throw new Error("connect superseded by a connection reset (token/config changed)")
+        let deadline = Date.now() + (this.everConnected ? this.retry.reconnectBudgetMs : this.retry.budgetMs)
+        let extended = false
+        let delay = this.retry.firstMs
+        let announced = false
+        for (;;) {
+            try {
+                const client = await attempt()
+                this.everConnected = true
+                this.connectedAt = Date.now()
+                this.failDelayMs = 0
+                if (this.failStreak > 0) this.log("info", `combiner reachable again at ${this.conn.baseUrl}`)
+                this.failStreak = 0
+                return client
+            } catch (e) {
+                if (!isConnectionRefused(e) || this.generation !== genAtStart) throw e
+                // A failing check counts as alive: it must never stop a retry that would work.
+                const liveness = this.livenessCheck ? await this.livenessCheck().catch((): Liveness => "alive") : "alive"
+                if (liveness === "gone") throw e
+                if (liveness === "relaunched" && !extended) {
+                    deadline = Date.now() + this.retry.budgetMs // a cold start again
+                    extended = true
+                }
+                if (Date.now() + delay > deadline) throw e
+                if (!announced && this.failStreak === 0) {
+                    announced = true
+                    this.log(
+                        "info",
+                        `combiner not listening at ${this.conn.baseUrl}; retrying for up to ${Math.round((deadline - Date.now()) / 1000)} s`,
+                    )
+                }
+                await sleep(delay)
+                if (this.generation !== genAtStart) throw e
+                delay = Math.min(delay * 2, this.retry.maxMs)
+            }
+        }
     }
 
     /** Drop the connection + caches (session reset / shutdown). Never throws. */
@@ -220,6 +425,7 @@ export class NativeCombinerConnection implements CombinerConnection {
     /** Connect (idempotent, single-flight). THE elicitation-relevant site: the
      *  capability + request handler live HERE, on a client we own. */
     async ensureConnected(): Promise<McpClient> {
+        if (this.closed) throw new Error("the combiner connection is closed (session ended)")
         if (this.client) return this.client
         if (this.connecting) return this.connecting
 
@@ -236,7 +442,7 @@ export class NativeCombinerConnection implements CombinerConnection {
 
         this.state = "connecting"
         const genAtStart = this.generation
-        const connectPromise = (async (): Promise<McpClient> => {
+        const attempt = async (): Promise<McpClient> => {
             const client = new McpClient({
                 name: CLIENT_INFO.name,
                 version: CLIENT_INFO.version,
@@ -299,6 +505,15 @@ export class NativeCombinerConnection implements CombinerConnection {
                     this.client = undefined
                     this.state = "disconnected"
                     this.hooks.onStateChange?.(this.state)
+                    // A genuine drop (a reset clears this.client first, so it never gets
+                    // here): reconnect on our own, backing off while drops come quickly.
+                    if (this.auto) {
+                        const quick = Date.now() - this.connectedAt < this.auto.stableMs
+                        this.dropDelayMs = quick && this.dropDelayMs
+                            ? Math.min(this.dropDelayMs * 2, this.auto.dropMaxMs)
+                            : this.auto.dropMs
+                        this.scheduleReconnect(this.dropDelayMs)
+                    }
                 }
             })
 
@@ -366,7 +581,8 @@ export class NativeCombinerConnection implements CombinerConnection {
             }
             this.hooks.onStateChange?.(this.state)
             return client
-        })()
+        }
+        const connectPromise = this.connectWithRetry(attempt, genAtStart)
         this.connecting = connectPromise
 
         try {
@@ -376,8 +592,16 @@ export class NativeCombinerConnection implements CombinerConnection {
             if (!superseded) {
                 this.state = "failed"
                 this.lastError = e instanceof Error ? e.message : String(e)
-                this.log("warn", `combiner connect failed (${this.lastError})`)
+                this.failStreak++
+                // Once per outage: background retries must not repeat the warning.
+                if (this.failStreak === 1) this.log("warn", `combiner connect failed (${this.lastError})`)
                 this.hooks.onStateChange?.(this.state)
+                if (this.auto) {
+                    this.failDelayMs = this.failDelayMs
+                        ? Math.min(this.failDelayMs * 2, this.auto.failMaxMs)
+                        : this.auto.failMs
+                    this.scheduleReconnect(this.failDelayMs)
+                }
             }
             throw superseded
                 ? e

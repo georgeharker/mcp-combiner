@@ -348,6 +348,12 @@ def create_combiner(
         # in connect_all() (below) handles the single auth flow.  If it
         # fails, ConnectionManager marks _auth_failed and the factory
         # raises AuthenticationError for all subsequent calls.
+        # Servers in a collection run if it's on, or some chat (restored by a
+        # handover) turned it on for itself.
+        from mcp_combiner import chatcollections
+
+        chatcollections.apply(config)
+        chatcollections.ensure_sweeper()  # expires state of chats that are gone
         enabled = config.get_enabled_servers()
         # Each upstream's protocol era (server/discover probes for protocol:
         # auto, concurrently) — decided before its connection or proxy exists.
@@ -452,7 +458,11 @@ def create_combiner(
             "configured server and its lifecycle state. The set is not fixed either — "
             "`combiner__enable_server` (persistent) and "
             "`combiner__session_enable_server` (this chat only) bring a disabled "
-            "server's tools online."
+            "server's tools online.\n"
+            "\n"
+            "Upstream servers' own instructions are not included here. Before using a "
+            "server whose tools need context, call `combiner__server_instructions` "
+            "with its name."
         ),
         dereference_schemas=False,  # Disabled: circular $ref causes infinite recursion
         # Large aggregate lists are paged (mcp_combiner.listpaging).
@@ -495,6 +505,9 @@ def create_combiner(
     from mcp_combiner.upstream_listen import register_subscribe
 
     register_subscribe(combiner)
+    from mcp_combiner import passthrough
+
+    passthrough.register(combiner)
 
     # Neovim back-channel REST API (/neovim/instances, /neovim/bind).
     nvim_proxy.register_routes(combiner, _notify_tool_list_changed)

@@ -44,7 +44,7 @@ requires_sharedserver = pytest.mark.skipif(
 os.environ["MCP_COMBINER_UI_ADVERTISE"] = "loopback"
 
 # The developer's own combiner settings (public URL, bearer, web password,
-# profiles, bind host, ...) must not leak into tests, nor into the combiners
+# collections, bind host, ...) must not leak into tests, nor into the combiners
 # they spawn, which inherit this process's environment. Tests that need one
 # set it explicitly (monkeypatch.setenv, or a spawn's env=).
 for _var in [v for v in os.environ if v.startswith("MCP_COMBINER")]:
@@ -111,6 +111,7 @@ def mockserver_argv(
     state_dir: Path | None = None,
     offer_2026: bool = False,
     sessions: bool = False,
+    era_asks: bool = False,
 ) -> list[str]:
     """Argv for `python -m mcp_combiner.mockserver` — usable directly for a
     subprocess (http mode) or as a stdio config entry's command/args."""
@@ -126,6 +127,8 @@ def mockserver_argv(
         argv.append("--offer-2026")
     if sessions:
         argv.append("--sessions")
+    if era_asks:
+        argv.append("--era-asks")
     return argv
 
 
@@ -392,6 +395,7 @@ class ProcFactory:
         wait: bool = True,
         offer_2026: bool = False,
         sessions: bool = False,
+        era_asks: bool = False,
     ) -> MockHandle:
         port = port or free_port()
         proc = subprocess.Popen(
@@ -403,6 +407,7 @@ class ProcFactory:
                 state_dir=state_dir,
                 offer_2026=offer_2026,
                 sessions=sessions,
+                era_asks=era_asks,
             ),
             cwd=str(COMBINER_DIR),
             stdout=subprocess.DEVNULL,

@@ -34,25 +34,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from fastmcp.client.elicitation import create_elicitation_callback
 from fastmcp.exceptions import ToolError
-from fastmcp.server.dependencies import get_context
-from fastmcp.server.providers.proxy import (
-    ProxyClient,
-    _make_restoring_handler,
-    default_proxy_elicitation_handler,
-)
-from fastmcp.tools import ToolResult
 from fastmcp.tools.base import InputRequiredToolResult
 from mcp.types import (
-    ElicitRequest,
-    ElicitRequestFormParams,
-    ElicitRequestParams,
-    ElicitResult,
+    InputRequest,
     InputRequiredResult,
+    InputResponse,
     InputResponses,
 )
-from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 logger = logging.getLogger("mcp-combiner")
 
@@ -73,11 +62,16 @@ _TOKEN_HEADER = "x-mcp-combiner-session"
 
 @dataclass
 class _Ask:
-    """One question the upstream is blocked on."""
+    """One question the upstream is blocked on (elicitation, sampling or roots)."""
 
     key: str
-    request: ElicitRequest
-    answer: asyncio.Future[ElicitResult]
+    request: InputRequest
+    answer: asyncio.Future[InputResponse | None]
+
+
+#: Wraps a held call's question in the fastmcp result type of its request
+#: (tools/call, resources/read or prompts/get).
+Wrap = Callable[[InputRequiredResult], Any]
 
 
 @dataclass
@@ -86,8 +80,9 @@ class HeldCall:
 
     token: str | None
     origin_request_id: str
+    wrap: Wrap = InputRequiredToolResult
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
-    task: asyncio.Task[ToolResult] | None = None
+    task: asyncio.Task[Any] | None = None
     asks: asyncio.Queue[_Ask] = field(default_factory=asyncio.Queue)
     pending: dict[str, _Ask] = field(default_factory=dict)
     expiry: asyncio.TimerHandle | None = None
@@ -138,22 +133,24 @@ def resumes(request_state: str | None) -> bool:
 
 
 async def start(
-    run: Callable[[], Awaitable[ToolResult]], token: str | None, request_id: str
-) -> ToolResult:
-    """Run an upstream call for a 2026-era request, holding it if it asks."""
-    held = HeldCall(token=token, origin_request_id=request_id)
+    run: Callable[[], Awaitable[Any]],
+    token: str | None,
+    request_id: str,
+    wrap: Wrap = InputRequiredToolResult,
+) -> Any:
+    """Run an upstream request for a 2026-era client, holding it if it asks.
+    *wrap* puts a question in the request's own fastmcp result type."""
+    held = HeldCall(token=token, origin_request_id=request_id, wrap=wrap)
     _register(held)
 
-    async def _run() -> ToolResult:
+    async def _run() -> Any:
         return await run()
 
     held.task = asyncio.create_task(_run(), name=f"held-call-{held.id[:8]}")
     return await _await_outcome(held)
 
 
-async def resume(
-    request_state: str, token: str | None, responses: InputResponses | None
-) -> ToolResult:
+async def resume(request_state: str, token: str | None, responses: InputResponses | None) -> Any:
     """Continue a held call from its client's retry."""
     held = _by_id.get(request_state.removeprefix(STATE_PREFIX))
     if held is None or held.token != token:
@@ -169,16 +166,13 @@ async def resume(
         {k: (type(v).__name__, getattr(v, "action", None)) for k, v in answered.items()},
     )
     for key, ask in list(held.pending.items()):
-        response = answered.get(key)
         if not ask.answer.done():
-            ask.answer.set_result(
-                response if isinstance(response, ElicitResult) else ElicitResult(action="cancel")
-            )
+            ask.answer.set_result(answered.get(key))
         del held.pending[key]
     return await _await_outcome(held)
 
 
-async def _await_outcome(held: HeldCall) -> ToolResult:
+async def _await_outcome(held: HeldCall) -> Any:
     """The call's result, or an InputRequiredResult for its next question."""
     task = held.task
     if task is None:
@@ -192,7 +186,7 @@ async def _await_outcome(held: HeldCall) -> ToolResult:
     if next_ask in done and not task.done():
         ask = next_ask.result()
         held.pending[ask.key] = ask
-        return InputRequiredToolResult(
+        return held.wrap(
             InputRequiredResult(
                 input_requests={ask.key: ask.request},
                 request_state=STATE_PREFIX + held.id,
@@ -206,61 +200,26 @@ async def _await_outcome(held: HeldCall) -> ToolResult:
     return task.result()  # re-raises the upstream call's own exception
 
 
-async def bridged_elicitation_handler(
-    message: str,
-    response_type: type,
-    params: ElicitRequestParams,
-    context: Any,
-) -> ElicitResult:
-    """The proxy client's elicitation handler (with the downstream request's
-    context restored): 2026-era requests park the question on their held call;
-    handshake-era requests forward it live, as fastmcp does by default."""
-    held = _held_for_current_request()
-    if held is None:
-        return await default_proxy_elicitation_handler(message, response_type, params, context)
-    requested_schema = (
-        params.requested_schema
-        if isinstance(params, ElicitRequestFormParams)
-        else {"type": "object", "properties": {}}
-    )
+async def _park(held: HeldCall, kind: str, request: InputRequest) -> InputResponse | None:
+    """Hand *request* to the held call's client; its answer, or ``None`` when
+    it never came (expired, abandoned, or the retry didn't answer it)."""
     ask = _Ask(
-        key=f"elicit-{uuid.uuid4().hex[:8]}",
-        request=ElicitRequest(
-            params=ElicitRequestFormParams(message=message, requested_schema=requested_schema)
-        ),
+        key=f"{kind}-{uuid.uuid4().hex[:8]}",
+        request=request,
         answer=asyncio.get_running_loop().create_future(),
     )
     await held.asks.put(ask)
     try:
         return await ask.answer
     except asyncio.CancelledError:
-        # Expired or abandoned: tell the upstream the user didn't answer.
-        return ElicitResult(action="cancel")
-
-
-def _held_for_current_request() -> HeldCall | None:
-    try:
-        rc = get_context().request_context
-    except Exception:
         return None
-    if rc is None or rc.protocol_version not in MODERN_PROTOCOL_VERSIONS:
-        return None
-    if rc.request_id is None:
-        return None
-    token = rc.request.headers.get(_TOKEN_HEADER) if rc.request is not None else None
-    return _by_origin.get((token or None, str(rc.request_id)))
 
 
-def bind_bridged_elicitation(client: ProxyClient[Any]) -> None:
-    """Route *client*'s upstream elicitations through :func:`bridged_elicitation_handler`.
+def held_for(token: str | None, request_id: object) -> HeldCall | None:
+    """The held call for a 2026 client's request, by chat token and request id."""
+    return _by_origin.get((token or None, str(request_id)))
 
-    Only when fastmcp installed its own default forwarding handler (a caller
-    that passed an explicit ``elicitation_handler`` keeps it). Call after
-    construction AND from ``_bind_restoring_handlers`` overrides, since a
-    per-chat ``Client.new()`` clone rebinds the defaults.
-    """
-    if "elicitation_handler" not in client._proxy_restoring_handler_keys:
-        return
-    client._session_kwargs["elicitation_callback"] = create_elicitation_callback(
-        _make_restoring_handler(bridged_elicitation_handler, client._proxy_rc_ref)
-    )
+
+async def park(held: HeldCall, kind: str, request: InputRequest) -> InputResponse | None:
+    """Hand *request* to *held*'s client (see :func:`_park`)."""
+    return await _park(held, kind, request)

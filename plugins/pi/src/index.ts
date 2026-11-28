@@ -26,7 +26,6 @@
 // degrade-rather-than-die behaviour, so a user running several clients gets one answer
 // to "which combiner / which sharedserver am I on, and why".
 
-import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -40,8 +39,8 @@ import type {
     SessionStartEvent,
     CommandSpec,
 } from "./pi.js"
-import { resolveSharedserver } from "./sharedserver-resolve.js"
-import { NativeCombinerConnection, activateNativeMode } from "./native/index.js"
+import { CombinerProcess, DEFAULT_PORT, env, type LogFn } from "./combiner-process.js"
+import { NativeCombinerConnection, activateNativeMode, waitForRegistration } from "./native/index.js"
 // ── TOOL SURFACE ───────────────────────────────────────────────────────────────
 // The mcp router (search/describe/call on the owned connection) + the native
 // per-tool registration (pi-1.0 exposure/namespace/annotations) + interactive
@@ -51,25 +50,16 @@ import { createMcpTool } from "./client/proxy-tool.js"
 import { openInBrowser } from "./client/widget-support.js"
 import { agentDir, loadSettings, settingsPath } from "./client/settings.js"
 import { resolveSessionConfig, type SessionConfig } from "./client/config-ladder.js"
-import { metaToolCall, statusText as controlStatusText } from "./client/control.js"
+import {
+    collectionCall,
+    collectionsText,
+    metaToolCall,
+    statusText as controlStatusText,
+} from "./client/control.js"
 import { openCombinerPanel } from "./client/panel.js"
 import { syncPromptCommands } from "./client/prompts.js"
-import { updateFooter } from "./client/footer.js"
-
-const DEFAULT_PORT = 9741
-const DEFAULT_NAME = "mcp-combiner"
-const DEFAULT_GRACE = "30m"
-// The `--mcp` serve flag arrived in combiner 0.8.0; older versions serve with a bare
-// `--config`. That boundary is also the floor for trusting a PATH install — below it we
-// fetch a known-good release via uvx rather than limp along. NOT the lockstep release
-// version; it moves only when this extension depends on newer combiner behaviour.
-const MIN_COMBINER_VERSION: [number, number, number] = [0, 8, 0]
-// Floor-only against sharedserver's latest release: this repo consumes sharedserver
-// rather than shipping it. Kept equal to the OpenCode plugin's value (they resolve the
-// same binary the same way).
-const SHAREDSERVER_MIN_VERSION = "0.6.7"
-
-type LogFn = (level: "info" | "warn" | "error", message: string) => void
+import { updateFooter, type RegisterProgress } from "./client/footer.js"
+import { matchesKey } from "@earendil-works/pi-tui"
 
 // ── the tool-discovery directive ───────────────────────────────────
 // Appended to the system prompt so the agent knows combined tools arrive under a
@@ -96,195 +86,8 @@ const DIRECTIVE_MARKER = COMBINER_DIRECTIVE.split("\n", 1)[0] ?? ""
 // The PI_MCP_COMBINER_* namespace mirrors the Claude plugin's CLAUDE_MCP_COMBINER_* and
 // the OpenCode plugin's OPENCODE_MCP_COMBINER_*, so a user running several clients keeps
 // one namespace per client rather than options in one place and env vars in another.
-
-function env(name: string): string | undefined {
-    const v = process.env[name]
-    return v !== undefined && v !== "" ? v : undefined
-}
-
-function splitArgs(value: string | undefined): string[] {
-    if (!value) return []
-    return value.split(/\s+/).filter((s) => s.length > 0)
-}
-
-// ── combiner command resolution (ported from the OpenCode plugin) ──
-
-type Command = {
-    cmd: string
-    /** Structural args identifying WHAT to run. Probed with; never omitted. */
-    args: string[]
-    /** The user's own extra args. Appended at spawn time only — never probed with. */
-    extra?: string[]
-    version?: [number, number, number]
-}
-
-function parseVersion(text: string): [number, number, number] | undefined {
-    const m = text.match(/(\d+)\.(\d+)\.(\d+)/)
-    if (!m) return undefined
-    return [Number(m[1]), Number(m[2]), Number(m[3])]
-}
-
-function gte(a: [number, number, number], b: [number, number, number]): boolean {
-    for (let i = 0; i < 3; i++) {
-        if (a[i] !== b[i]) return a[i] > b[i]
-    }
-    return true
-}
-
-/** Probe a command once for BOTH facts: is it runnable, and which version. Presence is
- *  "spawn did not fail", NOT "exited 0" — a pre-0.8.0 combiner exits non-zero on
- *  `--version` (the flag did not exist), which is exactly the stale install the floor
- *  exists to catch. Probes with ONLY the structural args; the user's extras are never
- *  folded in, so one arg the CLI rejects cannot make a healthy install look absent. */
-function probe(cmd: Command): { present: boolean; version?: [number, number, number] } {
-    const r = spawnSync(cmd.cmd, [...cmd.args, "--version"], { env: process.env })
-    if (r.error) return { present: false }
-    if (r.status !== 0) return { present: true }
-    return { present: true, version: parseVersion(`${r.stdout?.toString() ?? ""}${r.stderr?.toString() ?? ""}`) }
-}
-
-function probeUsable(cmd: Command): Command | undefined {
-    const { version } = probe(cmd)
-    if (!version || !gte(version, MIN_COMBINER_VERSION)) return undefined
-    return { ...cmd, version }
-}
-
-/** This extension's own version, kept equal to the published PyPI mcp-combiner by
- *  lockstep releases (scripts/bump-version.sh). Used as the uvx pin — read from the
- *  manifest, never duplicated as a constant. */
-const PLUGIN_VERSION: string | undefined = (() => {
-    try {
-        const here = dirname(fileURLToPath(import.meta.url))
-        const pkg = JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8")) as { version?: string }
-        return pkg.version
-    } catch {
-        return undefined
-    }
-})()
-
-/** Resolve how to invoke the combiner, mirroring the sibling plugins' priority:
- *  explicit env command → `mcp-combiner` on PATH (only when new enough) →
- *  `uv run --project <checkout> python -m mcp_combiner` → a pinned release via uvx. The
- *  uvx tail is what makes a bare install work with nothing installed by hand. */
-function resolveCombiner(log: LogFn): Command | undefined {
-    const extra = splitArgs(env("PI_MCP_COMBINER_ARGS"))
-
-    const command = env("PI_MCP_COMBINER_COMMAND")
-    if (command) {
-        return { cmd: command, args: [], extra }
-    }
-
-    const onPath: Command = { cmd: "mcp-combiner", args: [] }
-    const pathProbe = probe(onPath)
-    if (pathProbe.present) {
-        if (pathProbe.version && gte(pathProbe.version, MIN_COMBINER_VERSION)) {
-            return { ...onPath, extra, version: pathProbe.version }
-        }
-        log(
-            "warn",
-            `mcp-combiner on PATH reports ${pathProbe.version?.join(".") ?? "a pre-0.8.0 version"}, older than ` +
-                `${MIN_COMBINER_VERSION.join(".")} — ignoring it and fetching a pinned release instead. ` +
-                "Upgrade with: uv tool install --upgrade mcp-combiner",
-        )
-    }
-
-    const checkout = env("PI_MCP_COMBINER_CHECKOUT")
-    if (checkout && existsSync(checkout) && probe({ cmd: "uv", args: [] }).present) {
-        return { cmd: "uv", args: ["run", "--project", checkout, "python", "-m", "mcp_combiner"], extra }
-    }
-
-    // Out-of-the-box path: no install required, fetch from PyPI. Pinned to this
-    // extension's version so the pair moves in lockstep; if that exact release is
-    // missing, fall back to latest rather than failing. The probe both validates the pin
-    // and warms uv's cache, so the real spawn is a cache hit.
-    if (probe({ cmd: "uvx", args: [] }).present) {
-        if (PLUGIN_VERSION) {
-            const pinned = probeUsable({ cmd: "uvx", args: [`mcp-combiner@${PLUGIN_VERSION}`] })
-            if (pinned) return { ...pinned, extra }
-            log("warn", `pinned mcp-combiner@${PLUGIN_VERSION} unavailable or too old; trying latest from PyPI`)
-        }
-        const latest = probeUsable({ cmd: "uvx", args: ["mcp-combiner"] })
-        if (latest) return { ...latest, extra }
-    }
-
-    return undefined
-}
-
-/** True if the resolved combiner supports (needs) the `--mcp` serve flag. Unknown
- *  version → assume NO: a version we cannot read is a pre-0.8.0 build serving on a bare
- *  `--config`, and a bare `--config` still serves on newer releases (with a deprecation
- *  warning), so guessing low degrades gracefully whereas guessing high does not. */
-function combinerNeedsMcpFlag(cmd: Command): boolean {
-    const ver = cmd.version ?? probe({ cmd: cmd.cmd, args: cmd.args }).version
-    return ver ? gte(ver, MIN_COMBINER_VERSION) : false
-}
-
-// ── servers.json resolution (mirrors the sibling plugins) ──
-
-function resolveConfig(log: LogFn): string | undefined {
-    const explicit = env("PI_MCP_COMBINER_CONFIG")
-    if (explicit) return explicit
-    const user = process.env.USER ?? process.env.LOGNAME ?? ""
-    const candidates = [
-        join(homedir(), ".cache", "secrets", `${user}.mcpservers.json`),
-        join(homedir(), ".config", "mcp-combiner", "servers.json"),
-        join(homedir(), ".config", "mcp", "servers.json"),
-    ]
-    const found = candidates.find(existsSync)
-    if (!found) {
-        log(
-            "error",
-            "no combiner servers.json found; set $PI_MCP_COMBINER_CONFIG (probed " +
-                "~/.cache/secrets/<user>.mcpservers.json, ~/.config/mcp-combiner/servers.json, " +
-                "~/.config/mcp/servers.json)",
-        )
-    }
-    return found
-}
-
-// ── sharedserver lifecycle ─────────────────────────────────────────
-
-/** Attach state for exactly one live refcount. Guards `detach()` so a
- *  `session_shutdown("quit")` and a process-exit handler cannot double-`unuse` (which
- *  would over-decrement sharedserver's refcount). */
-type Attachment = { binary: string; name: string }
-let attachment: Attachment | null = null
-
-/** Process-global guard — jiti loads extensions with moduleCache:false, so every
- *  session bind (parent + each subagent child) re-instantiates this module with
- *  fresh module state. Symbol.for survives that isolation (same trick
- *  pi-permission-system's service.ts uses), so the signal handlers are installed
- *  exactly once per process no matter how many sessions bind. */
-const CLEANUP_GUARD = Symbol.for("mcp-companion:cleanup-installed")
-
-function installProcessCleanup() {
-    const g = globalThis as Record<symbol, boolean | undefined>
-    if (g[CLEANUP_GUARD]) return
-    g[CLEANUP_GUARD] = true
-    // Belt to the session_shutdown("quit") braces: if Pi is killed hard enough that
-    // session_shutdown never fires, still release the refcount. Idempotent via `detach`.
-    process.on("exit", () => detach())
-    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as NodeJS.Signals[]) {
-        const handler = () => {
-            detach()
-            // Remove our listener before re-raising: re-killing with the handler
-            // still installed re-delivers the signal to it forever (loop verified —
-            // ctrl+c wedged pi instead of exiting). Gone, the re-raise falls through
-            // to the default disposition and terminates; the idempotent "exit"
-            // belt stays for any path that gets there.
-            process.removeListener(sig, handler)
-            process.kill(process.pid, sig)
-        }
-        process.on(sig, handler)
-    }
-}
-
-function detach() {
-    if (!attachment) return
-    const { binary, name } = attachment
-    attachment = null
-    spawnSync(binary, ["unuse", name, "--pid", String(process.pid)], { stdio: "ignore", env: process.env })
-}
+// env(), the combiner command/config/port resolution and the whole sharedserver
+// lifecycle live in combiner-process.ts.
 
 // ── the extension ──────────────────────────────────────────────────
 
@@ -355,7 +158,16 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
     }
 
     let connection: NativeCombinerConnection | undefined
+    // The combiner process, when we manage it (combiner-process.ts): connects wait
+    // for its first attach (`ready`), and ask it between refused retries. Host-owned
+    // or unmanaged combiners are someone else's: connect only.
+    const combinerProcess = manage && !hostOwned ? new CombinerProcess(clientLog) : undefined
+    // Stops CombinerProcess.watch at session_shutdown / reload teardown.
+    let stopCombinerWatch: (() => void) | undefined
     let nativeSurface: ReturnType<typeof activateNativeMode> | undefined
+    // Set once the footer exists (the `if (connection)` block below); the native
+    // surface, created first, reports registration progress through it.
+    let onToolProgress: ((done: number, total: number) => void) | undefined
     // Session-config HOLDER: everything the ladder shapes, resolved against a SESSION
     // cwd (worktree subagents / project switches get their own project layers).
     // Factory-time resolution with process.cwd() is the pre-session default; every
@@ -374,25 +186,13 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
             settingsUrl: settings.url,
             defaultUrl: defaultCombinerUrl(),
         })
-        // Zombie teardown: pi re-imports the extension module on /reload WITHOUT
-        // firing session_shutdown (the session persists, no unload hook exists), so
-        // the previous instance's McpClient + SSE stream would live on and compete
-        // for the token's elicit routing. A process-global registry survives module
-        // re-imports: the fresh factory closes every prior live connection first.
-        const g = globalThis as { __piMcpCombinerDispose?: Array<() => void> }
-        // The teardown closures below (from prior factory runs, orphaned by pi's
-        // reload-without-session_shutdown) know how to fully retire their instance:
-        // clear the footer timer, drop the captured UI ctx (stale-ctx reads on it
-        // are a hard pi-1.0 assertion), and close the connection.
-        for (const dispose of g.__piMcpCombinerDispose ?? []) {
-            try {
-                dispose()
-            } catch {
-                // teardown must never break the fresh instance's load
-            }
-        }
-        g.__piMcpCombinerDispose = []
         connection = new NativeCombinerConnection(connInputsFor(sessionCfg), clientLog)
+        if (combinerProcess) {
+            const proc = combinerProcess
+            const conn = connection
+            conn.setStartGate(proc.ready)
+            conn.setLivenessCheck(() => proc.onRefused())
+        }
         // The mcp router registers alongside the per-tool native surface (the same
         // owned connection — not a second proxy): tool_call gates such as
         // pi-permission-system and pi-subagents recognize MCP calls by the tool
@@ -409,6 +209,7 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
         // session_start (post-setToken — the connection refuses to connect
         // without a grouping token); list_changed re-syncs ride resyncAll below.
         nativeSurface = activateNativeMode(pi, {
+            onToolProgress: (done, total) => onToolProgress?.(done, total),
             connection,
             // Getters, not snapshots: worktrees / project switches re-resolve
             // sessionCfg per session_start, and a load-time value would apply the
@@ -433,27 +234,64 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
 
     if (connection) {
         const conn = connection // captured non-optional for the handlers below
+        // The connection keeps itself up (reconnect after a drop, background retry after
+        // a failed connect; combiner-connection.ts). The combiner process, when we
+        // manage it, reports process events: its going away triggers a reconnect, and
+        // the reconnect asks it (respawn within the cap, or attach to a new process).
+        const arm = () => {
+            conn.reopen()
+            conn.setAutoReconnect(true)
+            if (combinerProcess && !stopCombinerWatch)
+                stopCombinerWatch = combinerProcess.watch(() => conn.reconnect("the combiner process exited"))
+        }
+        arm()
         const registeredPrompts = new Set<string>()
         let footerTimer: NodeJS.Timeout | undefined
         let uiCtx: ExtensionContext["ui"] | undefined
 
-        // Full instance teardown, callable from a LATER factory run (pi re-imports
-        // the module on /reload without firing session_shutdown): clears this
-        // instance's footer timer, drops its captured UI ctx (stale-ctx reads are
-        // a hard pi-1.0 assertion), and closes its connection. The registry lives
-        // on globalThis — the one thing that survives a module re-import.
-        const teardownGlobal = globalThis as { __piMcpCombinerDispose?: Array<() => void> }
-        ;(teardownGlobal.__piMcpCombinerDispose ??= []).push(() => {
+        // Full instance teardown: clears this instance's footer timer, drops its
+        // captured UI ctx (stale-ctx reads are a hard pi-1.0 assertion), and closes
+        // its connection. A LATER instance of the SAME session calls it (pi before
+        // 1.6 re-imported the module on /reload without session_shutdown, leaving
+        // this instance alive). Keyed by session id on globalThis — the one thing
+        // that survives a module re-import — so a subagent (a child session in the
+        // same process) or another chat never tears down this one.
+        const dispose = (reason = "superseded by a newer extension instance of this session (reload)") => {
             if (footerTimer) clearInterval(footerTimer)
             footerTimer = undefined
             uiCtx = undefined
             uiNotify = undefined
-            void conn.reset("superseded by a newer extension instance (reload)")
-        })
+            stopCombinerWatch?.()
+            stopCombinerWatch = undefined
+            nativeSurface?.dispose()
+            void conn.close(reason)
+        }
+        // The session this instance claimed at session_start (released at shutdown).
+        let claimedSession: string | undefined
 
+        // Native registration progress (undefined when no pass is registering).
+        let registering: RegisterProgress | undefined
+        let lastProgressPaint = 0
         const refreshFooter = () => {
             if (uiCtx)
-                void updateFooter(conn, uiCtx, settings.mcpFooterKey, settings.mcpFooterStatus).catch(() => undefined)
+                void updateFooter(conn, uiCtx, settings.mcpFooterKey, settings.mcpFooterStatus, () => registering).catch(
+                    () => undefined,
+                )
+        }
+        // Called after every registration slice. Repaint at most every 500 ms (each
+        // repaint fetches /health) and always on the final slice.
+        onToolProgress = (done, total) => {
+            const finished = done >= total
+            // A pass's last slice reports (total, total) and its end reports (0, 0):
+            // repaint for the first "finished" only.
+            const wasRegistering = registering !== undefined
+            registering = finished ? undefined : { done, total }
+            if (finished && !wasRegistering) return
+            const now = Date.now()
+            if (finished || now - lastProgressPaint >= 500) {
+                lastProgressPaint = now
+                refreshFooter()
+            }
         }
         const syncPrompts = () => {
             if (!settings.prompts) return
@@ -473,14 +311,9 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
         conn.setHooks({
             onToolsChanged: resyncAll,
             onStateChange: (state) => {
-                // Re-attach on (re)connect: a combiner bounce kills the instance our
-                // sharedserver reference was attached to, and nothing else re-takes
-                // ownership until the next session_start — an orphaned combiner then
-                // grace-stops 30m later (sharedserver `use` is idempotent per pid, so
-                // re-attaching on every connect is safe and cheap). Host-owned / unmanaged
-                // combiners have nothing to attach to, and the factory returns before
-                // `attachCombiner` is declared — calling it there is a TDZ ReferenceError.
-                if (state === "connected" && !hostOwned && manage) attachCombiner(clientLog)
+                // A different combiner process now (someone restarted it)? Attach to
+                // it: same function, same ref (CombinerProcess.onReconnected).
+                if (state === "connected") void combinerProcess?.onReconnected().catch(() => undefined)
                 refreshFooter()
             },
             // Stage 2: the widget hold announces its UI URL mid-call — open it.
@@ -491,6 +324,11 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
 
         pi.on("session_start", (event, ctx) => {
             try {
+                claimedSession = ctx.sessionManager?.getSessionId?.()
+                claimSession(claimedSession, dispose, event.reason, clientLog)
+                // Re-arm auto-reconnect and the process watch if a host reused this
+                // instance after a session_shutdown (idempotent; pi 1.6 doesn't reuse).
+                arm()
                 // SAFETY: capture ctx.ui ONCE, first — the getter asserts staleness,
                 // the object does not; every async closure below uses the object only.
                 const ctxUi = ctx.ui
@@ -563,12 +401,76 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 clientLog("error", `session setup failed: ${e instanceof Error ? e.message : String(e)}`)
             }
         })
-        pi.on("session_shutdown", () => {
-            if (footerTimer) {
-                clearInterval(footerTimer)
-                footerTimer = undefined
+        // A turn that starts while tools are still registering (or the first connect
+        // is still retrying) would see only part of the catalog. pi awaits
+        // before_agent_start handlers and reads the live tool set afterwards, so
+        // waiting here puts every tool in the turn. The registration keeps yielding
+        // while we wait, so the UI stays live. pi has no abort for this hook today
+        // (Esc during the wait takes effect when it ends); ctx.signal is honoured if
+        // a future pi provides one.
+        pi.on("before_agent_start", async (_event, ctx) => {
+            const surface = nativeSurface
+            if (!surface?.busy()) return
+            // Still connecting: wait only for a combiner we just attached (it is
+            // starting up). A host-owned/unmanaged combiner that's down, or one whose
+            // attach failed, would only stall the turn for the whole retry budget.
+            const connecting = conn.state !== "connected"
+            if (connecting && !combinerProcess?.attached) return
+            const ui = ctx.ui
+            const notice = setTimeout(() => {
+                if (notify)
+                    ui?.notify?.(
+                        connecting
+                            ? "mcp-combiner: waiting for the combiner to come up…"
+                            : "mcp-combiner: waiting for MCP tools to finish registering…",
+                        "info",
+                    )
+            }, 250) // brief waits (a list_changed resync) stay silent
+            notice.unref()
+            const started = Date.now()
+            const outcome = await waitForRegistration(surface, {
+                signal: ctx.signal,
+                // pi has no abort for this hook: end the wait on Esc / Ctrl+C / Ctrl+D
+                // ourselves (pi still sees the key and cancels or quits as usual).
+                // A single Ctrl+C only clears the editor in pi; its second press within
+                // 500 ms quits, so that is what ends the wait.
+                onInterrupt: (interrupt) => {
+                    let lastCtrlC = 0
+                    return (
+                        ui?.onTerminalInput?.((data) => {
+                            if (matchesKey(data, "ctrl+c")) {
+                                const now = Date.now()
+                                if (now - lastCtrlC < 500) interrupt()
+                                lastCtrlC = now
+                            } else if (matchesKey(data, "escape")) interrupt()
+                            // Ctrl+D quits only on an empty editor; with text it deletes forward.
+                            else if (matchesKey(data, "ctrl+d") && !(ui?.getEditorText?.() ?? "")) interrupt()
+                            return undefined
+                        }) ?? (() => undefined)
+                    )
+                },
+            })
+            clearTimeout(notice)
+            const waitedMs = Date.now() - started
+            const waited = `${(waitedMs / 1000).toFixed(1)} s`
+            if (outcome === "timeout") {
+                clientLog(
+                    "warn",
+                    `tool registration still running after ${waited}; the rest join from the turn's next model request`,
+                )
+            } else if (waitedMs >= 250) {
+                // Brief waits (a list_changed resync) stay silent, like the notice.
+                clientLog("info", `turn waited ${waited} for tool registration (${outcome})`)
             }
-            void conn.reset("session shutdown")
+        })
+
+        pi.on("session_shutdown", () => {
+            // One teardown path: stop the footer and a registration pass in flight,
+            // drop the UI ctx, close the connection — before pi retires this
+            // session's extension API (pi 1.6 creates a fresh instance for the next
+            // session). Then forget this instance so nothing keeps it alive.
+            dispose("session shutdown")
+            releaseSession(claimedSession, dispose)
         })
     }
 
@@ -582,12 +484,13 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
 
     // ── /mcp-combiner command: inspect + drive the extension and the combiner ──
     // verbs: status (combiner health + this session's view), enable/disable/
-    // restart-server <srv> (combiner meta-tools through our client), system-prompt
+    // restart-server <srv> (combiner meta-tools through our client), collections /
+    // collection on|off|reset <name> (collections for this chat only), system-prompt
     // (show the injected directive), install-config [path] (write the shared mcp.json
     // combiner entry — legacy pairing with pi-mcp-adapter, now also read by our ladder).
     const combinerCommandSpec: CommandSpec = {
         description:
-            "mcp-combiner — verbs: status, enable <srv>, disable <srv>, restart-server <srv>, system-prompt, install-config [path]",
+            "mcp-combiner — verbs: status, connect, enable <srv>, disable <srv>, restart-server <srv>, collections, collection on|off|reset <name>, system-prompt, install-config [path]",
         getArgumentCompletions: (prefix) => completeVerbs(prefix),
         handler: (args, ctx) => {
             const [verb, ...rest] = args.trim().split(/\s+/)
@@ -643,6 +546,37 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                     )
                 return
             }
+            if (v === "connect") {
+                if (!connection) {
+                    ctx.ui?.notify?.(
+                        `mcp-combiner: client half off${adapterOffReason ? ` — ${adapterOffReason}` : ""}`,
+                        "warn",
+                    )
+                    return
+                }
+                const conn = connection
+                if (conn.state === "connected") {
+                    uiNotifySafe(`already connected to ${sessionCfg?.baseUrl ?? "the combiner"}`, "info")
+                    return
+                }
+                uiNotifySafe(`connecting to ${sessionCfg?.baseUrl ?? "the combiner"}…`, "info")
+                void (async () => {
+                    // A combiner we manage: re-attach (launching it if it isn't
+                    // running), lifting any respawn stop — the user asked for it.
+                    if (combinerProcess) await combinerProcess.retryNow(clientLog)
+                    await conn.connectNow()
+                    const tools = await conn.listTools(true).catch(() => [])
+                    return `connected — ${tools.length} tools`
+                })()
+                    .then((t) => uiNotifySafe(t, "info"))
+                    .catch((e) =>
+                        uiNotifySafe(
+                            `connect failed (${e instanceof Error ? e.message : String(e)}); still retrying in the background`,
+                            "error",
+                        ),
+                    )
+                return
+            }
             if (v === "enable" || v === "disable" || v === "restart-server") {
                 const server = rest[0]
                 if (!connection) {
@@ -656,6 +590,35 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 void metaToolCall(connection, v, server)
                     .then((t) => uiNotifySafe(t, "info"))
                     .catch((e) => uiNotifySafe(`${v} failed (${e instanceof Error ? e.message : String(e)})`, "error"))
+                return
+            }
+            if (v === "collections" || v === "collection") {
+                if (!connection) {
+                    ctx.ui?.notify?.("mcp-combiner: client half disabled", "warn")
+                    return
+                }
+                const [action, name] = rest
+                if (v === "collections" || !action) {
+                    void collectionsText(connection)
+                        .then((t) => uiNotifySafe(t, "info"))
+                        .catch((e) =>
+                            uiNotifySafe(`collections failed (${e instanceof Error ? e.message : String(e)})`, "error"),
+                        )
+                    return
+                }
+                if (action !== "on" && action !== "off" && action !== "reset") {
+                    ctx.ui?.notify?.("mcp-combiner: collection on|off|reset <name>", "warn")
+                    return
+                }
+                if (!name) {
+                    ctx.ui?.notify?.(`mcp-combiner: collection ${action} needs a collection name`, "warn")
+                    return
+                }
+                void collectionCall(connection, action, name)
+                    .then((t) => uiNotifySafe(t, "info"))
+                    .catch((e) =>
+                        uiNotifySafe(`collection ${action} failed (${e instanceof Error ? e.message : String(e)})`, "error"),
+                    )
                 return
             }
             if (v === "system-prompt") {
@@ -685,117 +648,126 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
         return
     }
 
-    // ── process: launch on session_start, release on session_shutdown("quit") ──
-    // Pi forbids starting background resources from the factory, so all of this is
-    // deferred to session_start. session_start fires again on reload/new/resume/fork
-    // within the same process; the `attachment` guard makes re-entry a no-op attach.
-    const attachCombiner = (log: LogFn): void => {
-        const binary = resolveSharedserver(
-            {
-                label: "mcp-combiner",
-                minVersion: SHAREDSERVER_MIN_VERSION,
-                installerUrl:
-                    "https://github.com/georgeharker/sharedserver/releases/latest/download/sharedserver-installer.sh",
-            },
-            env("SHAREDSERVER_BIN"),
-            process.env,
-            log,
-        )
-        if (!binary) {
-            log("error", "sharedserver binary not found; set $SHAREDSERVER_BIN, or PI_MCP_COMBINER_MANAGE=false")
-            return
-        }
-
-        const combiner = resolveCombiner(log)
-        if (!combiner) {
-            log(
-                "error",
-                "mcp-combiner could not be found or fetched; install uv and it is fetched from PyPI on demand, " +
-                    "or install mcp-combiner, or set $PI_MCP_COMBINER_COMMAND / $PI_MCP_COMBINER_CHECKOUT",
-            )
-            return
-        }
-
-        const cfgPath = resolveConfig(log)
-        if (!cfgPath) return // resolveConfig already logged the specifics
-
-        const name = env("PI_MCP_COMBINER_NAME") ?? DEFAULT_NAME
-        const port = resolvePort(log)
-        const grace = env("PI_MCP_COMBINER_GRACE") ?? DEFAULT_GRACE
-
-        // Assemble: <combiner> [--mcp] --config <cfg> --port <port> [--host <host>]
-        const serve: string[] = []
-        const modern = combinerNeedsMcpFlag(combiner)
-        if (modern) serve.push("--mcp")
-        serve.push("--config", cfgPath, "--port", String(port))
-        const host = env("PI_MCP_COMBINER_HOST")
-        if (host) serve.push("--host", host)
-
-        // Logging parity with the sibling plugins' two-file scheme: sharedserver captures
-        // raw stdout/stderr (--log-file on `use`), and the combiner writes its own
-        // --log-file. Both default under $XDG_STATE_HOME/mcp-combiner; "none" disables.
-        // Combiner-side flags ride the same version gate as --mcp.
-        const logDir = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "mcp-combiner")
-        const pyLogFile = env("PI_MCP_COMBINER_PYLOG") ?? join(logDir, "mcp-combiner-py.log")
-        if (modern) {
-            if (pyLogFile !== "none") serve.push("--log-file", pyLogFile)
-            serve.push("--log-level", env("PI_MCP_COMBINER_LOG_LEVEL") ?? "info")
-        }
-
-        const wrappedArgs = [...combiner.args, ...(combiner.extra ?? []), ...serve]
-        const useArgs = [
-            "use",
-            name,
-            "--pid",
-            String(process.pid),
-            "--grace-period",
-            grace,
-            "--metadata",
-            `pi-${process.pid}`,
-        ]
-        const logFile = env("PI_MCP_COMBINER_LOG") ?? join(logDir, "mcp-combiner.log")
-        if (logFile !== "none") {
-            try {
-                mkdirSync(dirname(logFile), { recursive: true })
-            } catch {
-                // best-effort — a failed mkdir just means sharedserver may drop the capture
-            }
-            useArgs.push("--log-file", logFile)
-        }
-        useArgs.push("--", combiner.cmd, ...wrappedArgs)
-
-        installProcessCleanup()
-        const result = spawnSync(binary, useArgs, { stdio: "pipe", env: process.env })
-        if (result.error) {
-            log("error", `${name}: failed to spawn sharedserver (${result.error.message})`)
-            return
-        }
-        if (result.status !== 0) {
-            const stderr = result.stderr?.toString().trim()
-            log("error", `${name}: sharedserver use exited ${result.status}${stderr ? ` (${stderr})` : ""}`)
-            return
-        }
-
-        attachment = { binary, name }
-        log("info", `combiner "${name}" attached on port ${port} (${combiner.cmd} ${wrappedArgs.join(" ")})`)
-    }
-
-    pi.on("session_start", (_event, ctx) => {
-        if (attachment) return // already attached in this process
-        attachCombiner(makeLog(ctx, notify))
+    // ── process: launch on session_start, release when the last session quits ──
+    // Pi forbids starting background resources from the factory, so the attach is
+    // deferred to session_start. It fires again on reload/new/resume/fork, and for
+    // every subagent's child session, within the same process; CombinerProcess
+    // keeps one ref per pi process, so re-entry is a no-op. Sessions are tracked
+    // per process (processSessions): the ref is released only when the last live
+    // session quits. Everything else about the process lives in combiner-process.ts.
+    const proc = combinerProcess
+    if (!proc) return // unreachable: combinerProcess exists exactly when manage && !hostOwned
+    // The key this instance's session was recorded under at session_start: the
+    // same key is removed at shutdown, whatever ctx reports then.
+    let sessionKey: string | undefined
+    pi.on("session_start", async (event, ctx) => {
+        sessionKey = ctx.sessionManager?.getSessionId?.() ?? `${PROCESS_SESSION}${Math.random()}`
+        sessionStarted(processSessions(), sessionKey, event.reason)
+        await proc.start(makeLog(ctx, notify))
     })
 
     pi.on("session_shutdown", (event: SessionShutdownEvent) => {
-        // Only "quit" means the Pi process is actually leaving. reload/new/resume/fork
-        // keep the process alive and a fresh session_start re-attaches — releasing the
-        // refcount on those would needlessly drop (and re-take) the shared combiner.
-        if (event.reason === "quit") detach()
+        // The combiner ref belongs to the whole pi process: a subagent's child
+        // session quitting must not release it from under its parent — only the
+        // last live session in the process quitting does. reload/new/resume/fork
+        // end a session that a replacement is about to take over; process exit
+        // releases the ref regardless.
+        if (sessionKey !== undefined && sessionEnded(processSessions(), sessionKey, event.reason)) proc.quit()
+        sessionKey = undefined
     })
 }
 
 // ── helpers ────────────────────────────────────────────────────
 
 // ── client-half helpers ──
+
+/** The sessions in this pi process (process-global: a chat and its subagents'
+ *  child sessions share it). `live`: started and not yet shut down. `pending`:
+ *  sessions shut down for a replacement (reload/new/resume/fork) whose
+ *  session_start hasn't arrived yet — while one is pending, the process isn't
+ *  empty even if `live` is. */
+export type ProcessSessions = { live: Set<string>; pending: number }
+const PROCESS_SESSIONS_KEY = "__piMcpCombinerSessions"
+const PROCESS_SESSION = "(no-session-id)"
+function processSessions(): ProcessSessions {
+    const g = globalThis as Record<string, unknown>
+    let st = g[PROCESS_SESSIONS_KEY] as ProcessSessions | undefined
+    if (!st) {
+        st = { live: new Set(), pending: 0 }
+        g[PROCESS_SESSIONS_KEY] = st
+    }
+    return st
+}
+
+/** A session started: a replacement (any reason but "startup") consumes a pending slot. */
+export function sessionStarted(st: ProcessSessions, key: string, reason: string): void {
+    if (reason !== "startup" && st.pending > 0) st.pending--
+    st.live.add(key)
+}
+
+/** A session shut down; returns true when the process's combiner ref should be
+ *  released: it quit and no other session is live or about to replace one. */
+export function sessionEnded(st: ProcessSessions, key: string, reason: string): boolean {
+    st.live.delete(key)
+    if (reason !== "quit") {
+        st.pending++
+        return false
+    }
+    return st.live.size === 0 && st.pending === 0
+}
+
+/** This extension's live instances in the pi process, by session id. */
+const INSTANCES_KEY = "__piMcpCombinerInstances"
+
+/** Record *dispose* as the live instance for *sessionId*, tearing down an earlier
+ *  instance of the SAME session (a reload that didn't shut the old one down). An
+ *  instance of another session — a subagent's child session, or another chat in
+ *  the same process — is never touched. Relies on child sessions getting their own
+ *  session ids (pi's subagents do: each child has its own `pi-<id>` token). Without
+ *  a session id there is nothing to match on: leave everything alone. */
+export function claimSession(
+    sessionId: string | undefined,
+    dispose: () => void,
+    reason = "reload",
+    log?: LogFn,
+): void {
+    if (!sessionId) return
+    const g = globalThis as Record<string, unknown>
+    let instances = g[INSTANCES_KEY] as Map<string, () => void> | undefined
+    if (!instances) {
+        instances = new Map()
+        g[INSTANCES_KEY] = instances
+    }
+    const previous = instances.get(sessionId)
+    if (previous && previous !== dispose && reason !== "reload") {
+        // A live instance already holds this id and this isn't a reload of it:
+        // another session (e.g. a subagent opened on its parent's session) shares
+        // the id. Closing the other one would disconnect a live chat — warn and
+        // leave it running; this instance doesn't take the slot.
+        log?.(
+            "warn",
+            `session ${sessionId} is already live in this pi process (session_start "${reason}"); ` +
+                "two sessions share one id, so the chat token is shared too — leaving the other one connected",
+        )
+        return
+    }
+    instances.set(sessionId, dispose)
+    if (previous && previous !== dispose) {
+        try {
+            previous()
+        } catch {
+            // teardown must never break the fresh instance
+        }
+    }
+}
+
+/** Forget *dispose* as *sessionId*'s instance (its session shut down), unless a
+ *  newer instance already took the slot. */
+export function releaseSession(sessionId: string | undefined, dispose: () => void): void {
+    if (!sessionId) return
+    const instances = (globalThis as Record<string, unknown>)[INSTANCES_KEY] as Map<string, () => void> | undefined
+    if (instances?.get(sessionId) === dispose) instances.delete(sessionId)
+}
 
 /** Best-effort detection of an installed pi-mcp-adapter package (coexistence warn). */
 function adapterPackageInstalled(): boolean {
@@ -820,7 +792,18 @@ function sessionToken(event: SessionStartEvent, ctx: ExtensionContext): string {
 // directive this extension injects — the show-command pattern from pi-custom-system-prompt,
 // since `before_agent_start` injections are per-turn and never appear in Pi's own
 // `/system-prompt` (which reports the base prompt only).
-const COMMAND_VERBS = ["status", "panel", "enable", "disable", "restart-server", "system-prompt", "install-config"]
+const COMMAND_VERBS = [
+    "status",
+    "connect",
+    "panel",
+    "enable",
+    "disable",
+    "restart-server",
+    "collections",
+    "collection",
+    "system-prompt",
+    "install-config",
+]
 function completeVerbs(prefix: string): AutocompleteItem[] | null {
     const p = prefix.trim()
     const matches = COMMAND_VERBS.filter((v) => v.startsWith(p))
@@ -971,42 +954,4 @@ function makeLog(ctx: ExtensionContext, notify: boolean): LogFn {
             process.stderr.write(`${line}\n`)
         }
     }
-}
-
-/** The port to serve on, reconciling PI_MCP_COMBINER_PORT with any explicit
- *  $MCP_COMPANION_COMBINER_URL (which is what pi-mcp-adapter registers, so serving
- *  anywhere else would be unreachable — the URL wins, same rule as the sibling plugins). */
-function resolvePort(log: LogFn): number {
-    const raw = env("PI_MCP_COMBINER_PORT")
-    let port = DEFAULT_PORT
-    if (raw !== undefined) {
-        const n = Number(raw)
-        if (Number.isInteger(n) && n > 0) port = n
-        else log("warn", `PI_MCP_COMBINER_PORT=${raw} is not a positive integer; using ${DEFAULT_PORT}`)
-    }
-    const url = env("MCP_COMPANION_COMBINER_URL")
-    if (url && raw !== undefined) {
-        let urlPort = Number.NaN
-        try {
-            urlPort = Number(new URL(url).port)
-        } catch {
-            // malformed URL — fall through to the no-usable-port warning below
-        }
-        if (!Number.isInteger(urlPort) || urlPort <= 0) {
-            log(
-                "warn",
-                `MCP_COMPANION_COMBINER_URL=${url} has no explicit port; serving on ${port}. ` +
-                    `Use an explicit port in the URL (e.g. http://127.0.0.1:${port}/mcp).`,
-            )
-        } else if (urlPort !== port) {
-            log(
-                "warn",
-                `PI_MCP_COMBINER_PORT=${port} disagrees with MCP_COMPANION_COMBINER_URL=${url}; the URL is what ` +
-                    `pi-mcp-adapter registers, so serving on ${port} would be unreachable — using ${urlPort}. ` +
-                    "Set them to the same port.",
-            )
-            port = urlPort
-        }
-    }
-    return port
 }

@@ -50,19 +50,25 @@ export function countsFromHealth(health: unknown): FooterCounts {
     return { enabled, ready, disabled }
 }
 
+/** A native tool-registration pass in progress: tools registered so far / to register. */
+export type RegisterProgress = { done: number; total: number }
+
 /** Render the footer text for a mode (undefined = clear the slot). */
 export function footerText(
     mode: FooterStatus,
     counts: FooterCounts,
     connectionState: string,
     toolCount?: number,
+    registering?: RegisterProgress,
 ): string | undefined {
     if (mode === "off") return undefined
     if (mode === "compact") return `${PLUG} MCP ${counts.ready}/${counts.enabled}`
     let text = `${PLUG} ${counts.enabled} ${counts.enabled === 1 ? "server" : "servers"} enabled`
     if (counts.ready > 0) text += ` (${counts.ready} ready)`
     if (counts.disabled > 0) text += ` (${counts.disabled} disabled)`
-    if (typeof toolCount === "number" && toolCount > 0) text += ` · ${toolCount} tools`
+    if (registering && registering.done < registering.total) {
+        text += ` · registering tools ${registering.done}/${registering.total}`
+    } else if (typeof toolCount === "number" && toolCount > 0) text += ` · ${toolCount} tools`
     if (connectionState !== "connected" && connectionState !== "disconnected") {
         text += ` — ${connectionState}`
     }
@@ -78,6 +84,9 @@ export async function updateFooter(
     ui: ExtensionUIContext | undefined,
     key: string,
     mode: FooterStatus,
+    /** Read AFTER the /health and tools/list awaits, so a slow paint that resolves
+     *  last shows the progress as it is then, not as it was when it started. */
+    registering?: () => RegisterProgress | undefined,
 ): Promise<void> {
     if (mode === "off") return
     const setStatus = ui?.setStatus
@@ -92,9 +101,12 @@ export async function updateFooter(
     }
     let text: string | undefined
     try {
-        const [health, tools] = await Promise.all([connection.health(), connection.listTools().catch(() => undefined)])
-        const toolCount = tools?.length
-        text = footerText(mode, countsFromHealth(health), connection.state, toolCount)
+        // List tools only on a live connection: a footer repaint must never start a
+        // connect itself (it would bypass the connection's reconnect backoff).
+        const tools = connection.state === "connected" ? connection.listTools().catch(() => undefined) : undefined
+        const [health, toolList] = await Promise.all([connection.health(), tools])
+        const toolCount = toolList?.length
+        text = footerText(mode, countsFromHealth(health), connection.state, toolCount, registering?.())
     } catch {
         // Combiner unreachable: report our connection state honestly, still occupying
         // the slot so the label never silently vanishes.

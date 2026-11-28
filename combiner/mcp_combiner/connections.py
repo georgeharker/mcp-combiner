@@ -55,7 +55,6 @@ from mcp_combiner.config import (
 )
 from mcp_combiner.runtime import MAX_SSE_EVENT_BYTES
 from mcp_combiner.upstream_era import check_alive, client_mode, era_of
-from mcp_combiner.upstream_session import use_tolerant_session
 
 logger = logging.getLogger("mcp-combiner")
 
@@ -1143,9 +1142,17 @@ def build_http_transport(srv: ServerConfig) -> StreamableHttpTransport | SSETran
     """
     url: str = _interpolate_str(srv.url) if srv.url else ""
     headers: dict[str, str] = _interpolate_dict(srv.headers) if srv.headers else {}
+    from mcp_combiner.resume_transport import ResumableStreamableHttpTransport
+    from mcp_combiner.upstream_session import UpstreamSSETransport
+
     if srv.transport == Transport.SSE:
-        return SSETransport(url=url, headers=headers)
-    return StreamableHttpTransport(url=url, headers=headers, max_sse_event_size=MAX_SSE_EVENT_BYTES)
+        return UpstreamSSETransport(url=url, headers=headers)
+    # The resumable transport builds the SDK transport itself, so a call's
+    # mid-call traffic is tagged with the call (mcp_combiner.fronts) — what
+    # makes a shared HTTP client route it exactly.
+    return ResumableStreamableHttpTransport(
+        url=url, headers=headers, max_sse_event_size=MAX_SSE_EVENT_BYTES
+    )
 
 
 def _hard_kill_session(conn: "_ManagedConnection") -> None:
@@ -1190,12 +1197,9 @@ def _make_disconnected_client(
 
     transport = build_http_transport(srv)
 
-    # Forward-namespace this server's resource notifications to downstream clients.
-    # A persistent connection is one shared upstream session serving all chats, so
-    # updates broadcast (target=None); see mcp_combiner.notifications.
-    from mcp_combiner.notifications import attach_resource_forwarding
+    # One shared upstream session serving all chats: resource notifications
+    # broadcast (no target), and mid-call traffic routes to the chat whose call
+    # is in flight (mcp_combiner.fronts).
+    from mcp_combiner import upstream_clients
 
-    client = Client(transport, auth=auth, mode=client_mode(name))
-    use_tolerant_session(client)
-    attach_resource_forwarding(client, name)
-    return client
+    return upstream_clients.build(name, transport, mode=client_mode(name), auth=auth)

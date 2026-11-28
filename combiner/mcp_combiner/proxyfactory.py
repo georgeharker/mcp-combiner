@@ -24,17 +24,15 @@ from fastmcp.server.providers.proxy import (
     FastMCPProxy,
     ProxyMetadataMiddleware,
     ProxyProvider,
-    _create_client_factory,
 )
 
 from mcp_combiner.auth import build_auth
-from mcp_combiner.config import CombinerConfig, ServerConfig
+from mcp_combiner.config import CombinerConfig, ServerConfig, Transport
 from mcp_combiner.connections import (
     AuthenticationError,
     ConnectionManager,
     build_http_transport,
 )
-from mcp_combiner.notifications import forwarding_factory
 from mcp_combiner.runtime import RUNTIME
 from mcp_combiner.upstream_era import client_mode, era_of
 
@@ -53,16 +51,20 @@ PROXY_ERRORS: Literal["raise"] = "raise"
 def _effective_isolate(srv: ServerConfig, name: str | None = None) -> bool:
     """Resolve the tri-state ``isolate`` into the actual per-chat isolation decision.
 
-    ``isolate`` is ``None`` (absent → off), ``True`` (forced on) or ``False``
-    (forced off). HTTP/SSE servers isolate per-chat **sessions** over one
-    shared server instance; stdio servers isolate per-chat **subprocesses**
+    ``isolate`` is ``None`` (absent → on for handshake upstreams), ``True``
+    (forced on) or ``False`` (forced off: one shared connection). HTTP/SSE
+    servers isolate per-chat **sessions** over one shared server instance;
+    stdio servers isolate per-chat **subprocesses**
     (one ``command`` child per chat — a stdio subprocess IS a session).
     A 2026-era upstream handles its own sessions, so it is never isolated
     (see mcp_combiner.upstream_era).
     """
     if name is not None and era_of(name) == "2026":
         return False
-    return bool(srv.isolate)
+    # Handshake upstreams default to one connection per chat (design
+    # 01M8G4TV65): their mid-call traffic can only be routed by the connection
+    # it arrives on. isolate: false opts a server out (one shared connection).
+    return srv.isolate is not False
 
 
 def _create_server_proxy(config: CombinerConfig, name: str, srv: ServerConfig) -> FastMCP:
@@ -103,28 +105,34 @@ def _create_server_proxy(config: CombinerConfig, name: str, srv: ServerConfig) -
         prompt=config.oauth.prompt,
     )
 
-    if auth is not None and srv.url:
-        # Auth requires a Client so we can inject httpx2.Auth into the transport.
-        # _create_client_factory(client) is what create_proxy builds internally: a
-        # per-request client.new() factory (which downgrades our handler), so we
-        # wrap it to re-attach point-of-use, then pass it via the PUBLIC
-        # FastMCPProxy(client_factory=…) — no reach into the built proxy.
-        # Broadcast (shared upstream, no per-chat).
-        client = Client(build_http_transport(srv), auth=auth, mode=client_mode(name))
-        factory = forwarding_factory(_create_client_factory(client), name, per_chat=False)
-        return FastMCPProxy(client_factory=factory, name=name, provider_error_strategy=PROXY_ERRORS)
+    from mcp_combiner import upstream_clients
 
-    # No auth — the config-dict path (stdio, and any HTTP/SSE without a persistent
-    # connection). _create_client_factory(dict) builds a ProxyClient factory with a
-    # per-request clone, so — like the auth path — wrap it point-of-use and pass
-    # via the public constructor. This is what makes non-isolate stdio servers
-    # (which DO emit resources/updated, e.g. svg-mcp) forward correctly.
-    proxy_config = config.to_fastmcp_config(name)
-    base = _create_client_factory(
-        proxy_config.model_dump(exclude_none=True), mode=client_mode(name)
-    )
-    factory = forwarding_factory(base, name, per_chat=False)
-    return FastMCPProxy(client_factory=factory, name=name, provider_error_strategy=PROXY_ERRORS)
+    if srv.transport == Transport.STDIO:
+        from mcp_combiner.config import _interpolate_dict, _interpolate_list, _interpolate_str
+
+        if not srv.command:
+            raise ValueError(f"Server '{name}' has stdio transport but no command")
+        holder = upstream_clients.persistent_stdio(
+            name,
+            _interpolate_str(srv.command),
+            _interpolate_list(srv.args),
+            _interpolate_dict(srv.env) if srv.env else None,
+            client_mode(name),
+        )
+    else:
+        # HTTP/SSE without a persistent connection: one shared client we build
+        # (auth, if any, rides on it).
+        if not srv.url:
+            raise ValueError(f"Server '{name}' has {srv.transport.value} transport but no url")
+        extra: dict[str, Any] = {"auth": auth} if auth is not None else {}
+
+        def make() -> Client[Any]:
+            return upstream_clients.build(
+                name, build_http_transport(srv), mode=client_mode(name), **extra
+            )
+
+        holder = upstream_clients.persistent(name, make)
+    return FastMCPProxy(client_factory=holder, name=name, provider_error_strategy=PROXY_ERRORS)
 
 
 def _create_isolated_proxy(config: CombinerConfig, name: str, srv: ServerConfig) -> FastMCP:
@@ -183,7 +191,7 @@ def _create_isolated_proxy(config: CombinerConfig, name: str, srv: ServerConfig)
     ):
         mgr = RUNTIME.conn_manager
         shared_auth = mgr.get_auth(name)
-        oauth_stateful: TokenKeyedStatefulClient[Any] = (
+        oauth_stateful: TokenKeyedStatefulClient = (
             TokenKeyedStatefulClient(transport, auth=shared_auth, server_name=name)
             if shared_auth is not None
             else TokenKeyedStatefulClient(transport, server_name=name)
@@ -214,9 +222,7 @@ def _create_isolated_proxy(config: CombinerConfig, name: str, srv: ServerConfig)
         # Wrap the factory so each per-chat clone gets our handler re-attached
         # (undoing Client.new()'s downgrade), bound to the requesting chat's
         # session (per_chat=True). Passed via the public client_factory= param.
-        return IsolatedProxy(
-            client_factory=forwarding_factory(_gated_factory, name, per_chat=True), name=name
-        )
+        return IsolatedProxy(client_factory=_gated_factory, name=name)
 
     # Non-OAuth (or static-header/bearer auth): self-contained. The auth, if any,
     # is held on the shared base client so per-chat sessions reuse it.
@@ -229,7 +235,7 @@ def _create_isolated_proxy(config: CombinerConfig, name: str, srv: ServerConfig)
         public_url=config.oauth.public_url,
         prompt=config.oauth.prompt,
     )
-    stateful: TokenKeyedStatefulClient[Any] = (
+    stateful: TokenKeyedStatefulClient = (
         TokenKeyedStatefulClient(transport, auth=auth, server_name=name)
         if auth is not None
         else TokenKeyedStatefulClient(transport, server_name=name)
@@ -240,7 +246,7 @@ def _create_isolated_proxy(config: CombinerConfig, name: str, srv: ServerConfig)
     # re-attached, bound to the requesting chat's session (per_chat=True).
     # Passed via the public param.
     return IsolatedProxy(
-        client_factory=forwarding_factory(stateful.acquire_stateful, name, per_chat=True),
+        client_factory=stateful.acquire_stateful,
         name=name,
     )
 
@@ -276,7 +282,7 @@ def _create_isolated_stdio_proxy(config: CombinerConfig, name: str, srv: ServerC
     logger.info("Server '%s': per-chat SUBPROCESSS isolation enabled (isolate=true, stdio)", name)
     return FastMCPProxy(
         provider_error_strategy=PROXY_ERRORS,
-        client_factory=forwarding_factory(stateful.acquire_stateful, name, per_chat=True),
+        client_factory=stateful.acquire_stateful,
         name=name,
     )
 

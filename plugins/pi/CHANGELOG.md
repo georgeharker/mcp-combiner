@@ -6,6 +6,149 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.26.3] - 2026-11-24
+
+### Changed
+
+- **Reconnecting after the combiner goes away retries for 15 s instead of 3 s**
+  (the same as a cold start). A combiner restart can take several seconds to
+  listen again, and 3 s usually ran out first, so a restart that recovered on
+  its own still showed "combiner connect failed". The trade-off: a tool call
+  made while the combiner is really down waits up to 15 s before failing.
+
+## [0.26.2] - 2026-11-24
+
+No extension changes. The combiner updates three dependencies for critical
+CVEs (pyjwt, cryptography, anyio); see the combiner's changelog.
+
+## [0.26.1] - 2026-11-24
+
+### Fixed
+
+- **Starting a subagent no longer disconnects the chat that started it.** A
+  subagent runs as a child session in the same pi process and loads its own
+  copy of the extension. The guard against stale copies left behind by
+  `/reload` closed every other copy in the process, including the parent
+  chat's, so all of the parent's combiner tools then failed with "the combiner
+  connection is closed (session ended)". A new copy now closes only an earlier
+  copy of its own session.
+- **A subagent quitting no longer releases the combiner for its parent.** The
+  combiner reference belongs to the whole pi process; it is released only when
+  the last session in the process quits (or the process exits). Before, a
+  child session quitting marked the process as quitting, so the parent could
+  no longer re-attach to or respawn the combiner.
+- **Quitting after `/new`, `/resume` or `/fork` releases the combiner again.**
+  The earlier session stayed on the list of live sessions, so the last quit
+  never released the reference; process exit still did.
+- **Finished sessions no longer keep their extension instance in memory.**
+- **Two live sessions sharing one id get a warning instead of a disconnect.**
+  If a session starts with an id another live session in the process already
+  holds (other than a `/reload`), the extension warns and leaves the other
+  session connected.
+
+## [0.26.0] - 2026-11-24
+
+### Added
+
+- **`/mcp-combiner connect`** connects now instead of waiting out the retry
+  backoff (up to 10 s between background attempts), with the full cold-start
+  budget. For a combiner the extension manages, it first attaches to it, or
+  launches it if it isn't running, and lifts a respawn stop. It reports the
+  tool count, or why it failed; background retrying carries on either way.
+- **`/mcp-combiner collections`** lists each server collection: on or off for
+  this chat and for the combiner, and its servers.
+- **`/mcp-combiner collection on|off|reset <name>`** turns one on or off for
+  this chat only, or back to the combiner's setting. Turning one on starts
+  its servers for this chat if they weren't running.
+
+The combiner renamed server profiles to *collections* in this release, and a
+config that still says `profiles` no longer loads. See the combiner's
+changelog.
+
+## [0.25.0] - 2026-11-22
+
+No extension changes. The combiner now carries every kind of server question
+(a form, a URL to open, sampling, roots) between protocol revisions, on tool
+calls, resource reads and prompts. A URL you agreed to open isn't asked again
+while the browser step runs. It also fixes a consent-prompt loop between 2026
+clients and 2026 servers. See the combiner's changelog.
+
+## [0.24.5] - 2026-11-21
+
+### Fixed
+
+- **No more typing freeze after startup.** pi rebuilds its whole tool registry
+  on every `registerTool`, and with codemode on that re-renders every tool's
+  declaration, so registering the combiner's ~1,000 tools in one go froze the
+  editor for 10 seconds or more. Tools (and removals of tools) now register in
+  batches of about 50 ms each, yielding to pi between them. A time budget
+  rather than a fixed count keeps the batches even, since each call gets
+  slower as the registry grows. Typing lag during registration is now about
+  55 ms (worst seen: 156 ms); all the tools arrive over about 10 s.
+- A newer catalog (a `tools/list_changed` mid-registration) supersedes the
+  pass in progress at its next batch, and `/new`, `/resume`, `/fork` or
+  `/reload` stops it before pi retires the session's extension API.
+- **Cold start no longer leaves the session without tools for 30 seconds.** The
+  first connect used to start before the combiner was attached, and
+  `sharedserver use` returns once the combiner is launched, not once it
+  listens. A refused connect then failed for good until the 30-second footer
+  refresh happened to reconnect. Connects now wait for the attach, and a
+  refused first connect is retried (100 ms backoff up to 1 s, for up to 15 s).
+  Once connected, a refused reconnect (a combiner restart) is retried for up
+  to 3 s. Between retries pi checks the combiner process itself (see below:
+  it respawns a dead one, or attaches to a new one). In a cold start test, the
+  tools arrived at 3.8 s instead of 31.5 s.
+- **A prompt sent while tools are still arriving waits for them.** A turn that
+  started mid-registration, or while a combiner we just launched was still
+  coming up, saw only part of the catalog. Now the turn waits (up to 30 s)
+  until registration finishes. Waits longer than 250 ms show a notice (unless
+  `PI_MCP_COMBINER_NOTIFY=false`). The registration keeps yielding while it
+  waits, so the UI stays live. Esc, Ctrl+D or a double Ctrl+C end the wait at
+  once; `/quit` and signals wait for it to finish (pi gives extensions no abort
+  at this point). A combiner that is down and not ours to launch doesn't hold
+  up the turn.
+- **The combiner process is managed in one place** (`combiner-process.ts`):
+  one attach function (`sharedserver use`) is the only way pi launches the
+  combiner or takes its reference. Every pi process holds its own reference.
+  - `use` runs once per pi process, unless the combiner changes. It used to run
+    again after every connect and every new session, re-running the combiner
+    version probes each time.
+  - When the combiner becomes a different process (someone else restarted
+    it, which drops every client's reference), pi attaches to the new one with
+    the same function, so it keeps its reference.
+  - When the combiner dies, pi notices within about 2 s (it watches the
+    process it holds a reference on), reconnects, and respawns it with the
+    same function. Several pi processes respawning at once is fine: sharedserver
+    launches one and the rest attach to it. Respawning is capped at 2 a minute:
+    a third death inside the minute stops respawning and reports it, with the
+    combiner's log files. A new pi session lifts the stop.
+  - If `sharedserver info` gives no answer (it normally answers in a few ms,
+    so that's a sharedserver problem and pi says so once), pi judges the
+    combiner by its own process check: gone means dead. pi never respawns a
+    combiner it never managed to attach to.
+- **The connection keeps itself up**, for managed and host-owned combiners
+  alike: after a drop it reconnects on its own (500 ms, backing off to 30 s if
+  connections keep dropping right after connecting), and after a failed
+  connect it keeps retrying in the background (every 1 s, backing off to
+  10 s) instead of waiting for the next request. A combiner someone else
+  starts is picked up within seconds. A connect failure is reported once per
+  outage, and recovery is logged.
+  - `use` is retried when sharedserver reports the combiner as shutting down
+    ("defunct ... Retry shortly"), and never after pi has started quitting.
+- The footer could keep showing a stale `registering tools N/M` when an
+  earlier refresh finished after a later one.
+
+### Changed
+
+- **Requires sharedserver 0.9.6 or newer** (the pi, OpenCode and Claude plugins
+  alike; was 0.6.7 / 0.6.6). 0.9.6 adds a launch lock: several clients calling
+  `use` on a stopped combiner at once now start exactly one and keep every
+  reference (0.9.5 could start two and lose references), which the automatic
+  respawn relies on. An older sharedserver found on your PATH makes the plugins
+  fetch the current release, unless you set `SHAREDSERVER_BIN` explicitly.
+- The footer shows `registering tools N/M` while a registration pass runs.
+- Depends on `@earendil-works/pi-mcp` `^1.6.0` (was `^1.2.0`).
+
 ## [0.24.4] - 2026-11-20
 
 ### Fixed

@@ -49,12 +49,10 @@ from typing import Any, Literal
 import anyio
 import httpx2
 import mcp.types as mt
-from fastmcp.client.dependencies import _merge_forwardable_http_headers
 from fastmcp.client.transports.base import SessionKwargs, TransportOptions
-from fastmcp.client.transports.http import StreamableHttpTransport
 from mcp import ClientSession
 from mcp.client._transport import TransportStreams
-from mcp.client.streamable_http import StreamableHTTPTransport
+from mcp.client.streamable_http import RequestContext, StreamableHTTPTransport
 from mcp.shared._compat import resync_tracer
 from mcp.shared._context_streams import create_context_streams
 from mcp.shared._httpx_utils import McpHttpClientFactory, create_mcp_http_client
@@ -64,6 +62,7 @@ from pydantic import AnyUrl
 from typing_extensions import Unpack
 
 from mcp_combiner.runtime import MAX_SSE_EVENT_BYTES
+from mcp_combiner.upstream_session import TolerantClientSession, UpstreamStreamableHttpTransport
 
 logger = logging.getLogger("mcp-combiner")
 
@@ -104,7 +103,67 @@ async def _sdk_streams(
     await resync_tracer()
 
 
-class ResumableStreamableHttpTransport(StreamableHttpTransport):
+class _TaggingWriter:
+    """The read-stream writer of one call's POST: writes the call's stream tag
+    into the ``_meta`` of every request and notification arriving on it (the
+    upstream's mid-call traffic), overwriting any the upstream put there."""
+
+    def __init__(self, inner: Any, tag: str) -> None:
+        self._inner = inner
+        self._tag = tag
+
+    async def send(self, item: Any) -> None:
+        if isinstance(item, SessionMessage) and isinstance(
+            item.message, mt.JSONRPCRequest | mt.JSONRPCNotification
+        ):
+            from mcp_combiner.fronts import TAG_KEY
+
+            params = dict(item.message.params or {})
+            meta = params.get("_meta")
+            params["_meta"] = {**(meta if isinstance(meta, dict) else {}), TAG_KEY: self._tag}
+            item = SessionMessage(
+                item.message.model_copy(update={"params": params}), metadata=item.metadata
+            )
+        await self._inner.send(item)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class CallTaggingTransport(StreamableHTTPTransport):
+    """The SDK's streamable-HTTP transport, tying a call's mid-call traffic to
+    the call (mcp_combiner.fronts, "stream tags"): a request stamped with a
+    call's tag is posted WITHOUT it, and what arrives on its response stream
+    is tagged with it. Overrides one SDK method (``_handle_post_request``),
+    wrapping it: the POST, its SSE stream and any reconnection all read the
+    request context it is handed."""
+
+    async def _handle_post_request(self, ctx: RequestContext) -> None:
+        from mcp_combiner.fronts import TAG_KEY
+
+        message = ctx.session_message.message
+        meta = (
+            message.params.get("_meta")
+            if isinstance(message, mt.JSONRPCRequest) and isinstance(message.params, dict)
+            else None
+        )
+        tag = meta.get(TAG_KEY) if isinstance(meta, dict) else None
+        if isinstance(tag, str) and isinstance(message, mt.JSONRPCRequest):
+            params = dict(message.params or {})
+            rest = {k: v for k, v in meta.items() if k != TAG_KEY}  # type: ignore[union-attr]
+            if rest:
+                params["_meta"] = rest
+            else:
+                params.pop("_meta", None)
+            ctx.session_message = SessionMessage(
+                message.model_copy(update={"params": params}),
+                metadata=ctx.session_message.metadata,
+            )
+            ctx.read_stream_writer = _TaggingWriter(ctx.read_stream_writer, tag)  # type: ignore[assignment]
+        await super()._handle_post_request(ctx)
+
+
+class ResumableStreamableHttpTransport(UpstreamStreamableHttpTransport):
     """``StreamableHttpTransport`` that can reattach to an existing session.
 
     With ``resume_session_id`` set, connecting seeds the SDK transport with
@@ -148,12 +207,11 @@ class ResumableStreamableHttpTransport(StreamableHttpTransport):
         transport_options: TransportOptions | None = None,
         **session_kwargs: Unpack[SessionKwargs],
     ) -> AsyncIterator[ClientSession]:
-        options = transport_options or TransportOptions()
+        options = self.session_options(transport_options)
         # ---- mirrored from fastmcp StreamableHttpTransport.connect_session ----
-        if options.forward_incoming_headers:
-            headers = _merge_forwardable_http_headers(self.headers)
-        else:
-            headers = dict(self.headers)
+        # The combiner's clients never forward their callers' HTTP headers
+        # upstream (options.forward_incoming_headers stays False).
+        headers = dict(self.headers)
         if self.resume_session_id is not None and self.resume_protocol_version is not None:
             # The SDK stamps the negotiated version only after a handshake it
             # saw; a resumed session skips it, so carry the version ourselves.
@@ -188,9 +246,7 @@ class ResumableStreamableHttpTransport(StreamableHttpTransport):
         http_client.event_hooks.setdefault("response", []).append(self._capture_session_id)
         # ---- end mirror; the changed part follows --------------------------
 
-        sdk_transport = StreamableHTTPTransport(
-            self.url, max_sse_event_size=self.max_sse_event_size
-        )
+        sdk_transport = CallTaggingTransport(self.url, max_sse_event_size=self.max_sse_event_size)
         if self.resume_session_id is not None:
             # Seed BEFORE anything is sent.
             sdk_transport.session_id = self.resume_session_id
@@ -203,6 +259,9 @@ class ResumableStreamableHttpTransport(StreamableHttpTransport):
                     _sdk_streams(sdk_transport, http_client) as (read_stream, write_stream),
                     options.session_class(read_stream, write_stream, **session_kwargs) as session,
                 ):
+                    # This transport strips the stamp and tags the call's stream.
+                    if isinstance(session, TolerantClientSession):
+                        session.tag_calls = True
                     if self.resume_session_id is not None:
                         # Re-announce initialized: idempotent server-side, and
                         # the SDK client starts its standalone GET stream

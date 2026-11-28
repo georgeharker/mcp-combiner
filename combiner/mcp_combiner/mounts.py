@@ -238,6 +238,9 @@ def mount_server_provider(combiner: FastMCP, proxy: Any, server_name: str) -> No
             server_name,
         )
         return
+    from mcp_combiner import upstream_clients
+
+    upstream_clients.record_factory(server_name, proxy)
     # The registry records exactly the objects add_provider appended (the
     # namespaced wrappers around our bounded provider); dropping stays
     # identity-based.
@@ -268,6 +271,9 @@ def drop_server_providers(combiner: FastMCP, server_name: str) -> int:
     Returns the number actually removed from ``combiner.providers``.
     """
     recorded = _registry(combiner).pop(server_name, [])
+    from mcp_combiner import upstream_clients
+
+    upstream_clients.forget_factory(server_name)
     from mcp_combiner.notifications import forget_resource_set
 
     forget_resource_set(server_name)

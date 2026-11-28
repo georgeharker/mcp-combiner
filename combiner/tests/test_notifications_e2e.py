@@ -4,10 +4,11 @@ Complements ``test_notifications.py`` (handler + factory unit tests) by driving
 the REAL chain end to end, in-process:
 
     real upstream emits notifications/resources/updated
-      → FastMCPProxy(client_factory=forwarding_factory(_create_client_factory(up)))
-        ← the code under test, against a REAL FastMCPProxy (pins the public
-        client_factory= wiring + _create_client_factory against a rename)
-      → the upstream session's message_handler (our _ResourceNotifyHandler)
+      → FastMCPProxy(client_factory=…) handing out a plain Client built with
+        our _ResourceNotifyHandler as its message_handler — the shape
+        upstream_clients.build gives every upstream client (handler at
+        construction, bound to the chat's connection on a per-chat client)
+      → the upstream session's message_handler
       → forward-namespaced push to a downstream session
 
 Two things only a live chain proves:
@@ -25,27 +26,36 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterator
+from typing import Any
 
 import mcp.types
 import pytest
 from fakes import RecordingOutbound, recording_connection
 from fastmcp import Client, Context, FastMCP
 from fastmcp.client.messages import MessageHandler
-from fastmcp.server.providers.proxy import FastMCPProxy, _create_client_factory
+from fastmcp.server.providers.proxy import FastMCPProxy
 from fastmcp.server.transforms.namespace import Namespace
 from pydantic import AnyUrl
 
-from mcp_combiner.notifications import _ResourceNotifyHandler, forwarding_factory
-from mcp_combiner.runtime import CLIENT_CONNECT_MODE, RUNTIME
+from mcp_combiner.notifications import _ResourceNotifyHandler
+from mcp_combiner.runtime import CLIENT_CONNECT_MODE, RUNTIME, downstream_connection
 
 
 def _forwarding_proxy(upstream: FastMCP, *, per_chat: bool) -> FastMCPProxy:
-    """Build the proxy exactly as proxyfactory does: wrap the base factory with
-    forwarding_factory and pass it via the public FastMCPProxy(client_factory=…)."""
-    base = _create_client_factory(upstream, mode=CLIENT_CONNECT_MODE)
-    return FastMCPProxy(
-        client_factory=forwarding_factory(base, "svg-mcp", per_chat=per_chat), name="svg-mcp"
-    )
+    """A proxy whose client factory builds, per request, a plain Client with the
+    notify handler passed at construction — bound to the requesting chat's
+    connection when *per_chat*, else broadcasting."""
+    from fastmcp.server.dependencies import get_context
+
+    def factory() -> Client[Any]:
+        target = downstream_connection(get_context().session) if per_chat else None
+        return Client(
+            upstream,
+            mode=CLIENT_CONNECT_MODE,
+            message_handler=_ResourceNotifyHandler("svg-mcp", target=target),
+        )
+
+    return FastMCPProxy(client_factory=factory, name="svg-mcp")
 
 
 WIDGET_URI = "ui://svg-mcp/preview"
@@ -120,17 +130,6 @@ async def _settle(pred: Callable[[], bool]) -> None:
         if pred():
             return
         await asyncio.sleep(0.02)
-
-
-def test_forwarding_factory_wraps_a_real_proxy() -> None:
-    """Pin the wiring against a real FastMCPProxy: the factory _get_client() uses
-    (proxy.client_factory) — set via the public client_factory= param — must hand
-    out a client carrying our handler, not the fail-safe no-op."""
-    proxy = _forwarding_proxy(_make_upstream(), per_chat=False)
-
-    client = proxy.client_factory()  # the wrapped, real factory
-    assert isinstance(client, Client)  # the factory is sync (narrows the union)
-    assert isinstance(client._session_kwargs.get("message_handler"), _ResourceNotifyHandler)
 
 
 async def test_resource_updated_delivered_namespaced(capture: RecordingOutbound) -> None:
