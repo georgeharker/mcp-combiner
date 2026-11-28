@@ -194,6 +194,16 @@ class MockState:
     boot_count: int = 1
     calls_total: int = 0
     url_required_calls: int = 0
+    #: What reached this server beyond calls (--era-asks; mock__observed).
+    observed: dict[str, Any] = field(
+        default_factory=lambda: {
+            "cancelled": 0,
+            "roots_changed": 0,
+            "subscribed": [],
+            "unsubscribed": [],
+            "completions": [],
+        }
+    )
     tool_calls: dict[str, int] = field(default_factory=dict)
     session_calls: dict[str, int] = field(default_factory=dict)
     session_ids: list[str] = field(default_factory=list)
@@ -667,6 +677,59 @@ class MockServer:
                     related_request_id=ctx.request_id,
                 )
             return f"elicit-url: {result.action}"
+
+        observed = state.observed
+
+        @mcp_srv.tool(
+            name="mock__observed",
+            description="What reached this server: cancellations, roots changes, "
+            "subscriptions, completion requests.",
+        )
+        async def mock__observed() -> str:
+            return json.dumps(observed)
+
+        @mcp_srv.tool(
+            name="mock__wait",
+            description="Wait `ms`, counting a cancellation if the call is cancelled.",
+        )
+        async def mock__wait(ms: int = 5000) -> str:
+            try:
+                await asyncio.sleep(ms / 1000)
+            except asyncio.CancelledError:
+                observed["cancelled"] += 1
+                raise
+            return "waited"
+
+        @mcp_srv.prompt(name="pick_color", description="A prompt whose argument completes.")
+        def pick_color(color: str) -> str:
+            return f"color: {color}"
+
+        @mcp_srv.completion
+        async def complete(ref: Any, argument: Any, context: Any) -> list[str]:
+            observed["completions"].append(f"{argument.name}={argument.value}")
+            return [c for c in ("red", "green", "blue") if c.startswith(argument.value)]
+
+        async def on_roots_changed(ctx: Any, params: Any) -> None:
+            observed["roots_changed"] += 1
+
+        async def on_subscribe(ctx: Any, params: Any) -> mcp.types.EmptyResult:
+            observed["subscribed"].append(str(params.uri))
+            return mcp.types.EmptyResult()
+
+        async def on_unsubscribe(ctx: Any, params: Any) -> mcp.types.EmptyResult:
+            observed["unsubscribed"].append(str(params.uri))
+            return mcp.types.EmptyResult()
+
+        low = mcp_srv._mcp_server
+        low.add_notification_handler(
+            "notifications/roots/list_changed", mcp.types.NotificationParams, on_roots_changed
+        )
+        low.add_request_handler(
+            "resources/subscribe", mcp.types.SubscribeRequestParams, on_subscribe
+        )
+        low.add_request_handler(
+            "resources/unsubscribe", mcp.types.UnsubscribeRequestParams, on_unsubscribe
+        )
 
         @mcp_srv.tool(
             name="mock__progress",

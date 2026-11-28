@@ -258,7 +258,38 @@ async def _subscribe(
         if uri not in uris:
             uris.add(uri)
             INTEREST.add([uri])
+    await _forward_subscription(str(params.uri), subscribe=True)
     return mcp.types.EmptyResult()
+
+
+async def _forward_subscription(uri: str, *, subscribe: bool) -> None:
+    """Pass a handshake chat's (un)subscribe on to the owning upstream over the
+    chat's own connection (a 2026 upstream hears it from the listen stream)."""
+    from mcp_combiner import upstream_clients
+    from mcp_combiner.middleware import _server_of_uri
+    from mcp_combiner.toolcache import un_namespace_uri
+    from mcp_combiner.upstream_era import era_of
+
+    server = _server_of_uri(uri)
+    if server is None or era_of(server) == "2026":
+        return
+    upstream_uri = un_namespace_uri(uri, server)
+    if upstream_uri is None:
+        return
+    try:
+        async with upstream_clients.chat_client(server) as client:
+            if subscribe:
+                await client.session.subscribe_resource(upstream_uri)
+            else:
+                await client.session.unsubscribe_resource(upstream_uri)
+    except Exception as exc:  # an upstream without subscriptions still pushes
+        logger.debug(
+            "%s of %s to '%s' failed: %s",
+            "subscribe" if subscribe else "unsubscribe",
+            upstream_uri,
+            server,
+            exc,
+        )
 
 
 async def _unsubscribe(
@@ -270,6 +301,7 @@ async def _unsubscribe(
     if uris is not None and uri in uris:
         uris.discard(uri)
         INTEREST.remove([uri])
+    await _forward_subscription(uri, subscribe=False)
     return mcp.types.EmptyResult()
 
 

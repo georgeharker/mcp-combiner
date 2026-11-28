@@ -24,7 +24,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, cast
 
 import mcp.types as mt
@@ -288,3 +288,43 @@ async def pin(client: Client[Any], timeout: float | None = None) -> None:
 
     enter = cast(Callable[[], Awaitable[Any]], client.__aenter__)  # fastmcp: untyped
     await asyncio.wait_for(enter(), timeout=timeout or _CONNECT_TIMEOUT)
+
+
+# ── the calling chat's client for a server (beyond calls) ───────────
+#
+# ProxyProvider only proxies tools, resources and prompts. Subscriptions,
+# completions and roots changes go to the same upstream connection the chat's
+# calls use, found through the server's own client factory (the one its
+# FastMCPProxy holds), so a per-chat server resolves to the chat's client.
+
+_factories: dict[str, Any] = {}
+
+
+def record_factory(server: str, proxy: Any) -> None:
+    """Remember *server*'s client factory (its proxy's public client_factory)."""
+    factory = getattr(proxy, "client_factory", None)
+    if factory is None:
+        _factories.pop(server, None)
+    else:
+        _factories[server] = factory
+
+
+def forget_factory(server: str) -> None:
+    _factories.pop(server, None)
+
+
+@contextlib.asynccontextmanager
+async def chat_client(server: str) -> AsyncIterator[Client[Any]]:
+    """The calling chat's connected client for *server* (inside a request)."""
+    import inspect
+
+    factory = _factories.get(server)
+    if factory is None:
+        raise LookupError(f"server '{server}' is not mounted")
+    client = factory()
+    if inspect.isawaitable(client):
+        client = await client
+    if not isinstance(client, Client):
+        raise TypeError(f"client factory for '{server}' returned {client!r}")
+    async with client:
+        yield client
