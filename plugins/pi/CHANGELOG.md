@@ -6,6 +6,25 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.27.0-dev.1] - 2026-11-28
+
+### Added
+
+- **Skills install at session start.** The extension runs
+  `mcp-combiner skills sync --target agents` in the background, once per Pi
+  process, so the skills of the combiner's enabled servers land in
+  `~/.agents/skills`, which Pi reads. Skills installed during a session load
+  from the next one. Off with `PI_MCP_COMBINER_SKILLS_SYNC=0` (or
+  `MCP_COMBINER_SKILLS_SYNC=0`); the log is
+  `$XDG_STATE_HOME/mcp-combiner/skills-sync.log`.
+
+### Combiner
+
+- Built on fastmcp 4.2.6, with its own upstream clients. Handshake HTTP
+  upstreams get a session per chat; stdio upstreams stay shared
+  (`isolate: true` opts in). Mid-call questions on a shared HTTP server go to
+  the chat that made the call. See the combiner's changelog.
+
 ## [0.26.3] - 2026-11-24
 
 ### Changed

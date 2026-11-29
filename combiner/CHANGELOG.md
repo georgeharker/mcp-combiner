@@ -4,9 +4,29 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
-## [Unreleased]
+## [0.27.0-dev.1] — 2026-11-28
 
 ### Added
+
+- **Skills.** `mcp-combiner skills sync|status --target claude|agents|all`
+  installs the skill of every enabled server into Claude Code's skills dir
+  (`$CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills`) or `~/.agents/skills`
+  (Pi, OpenCode). Servers publish one skill with fastmcp's
+  `SkillsDirectoryProvider`; behind the combiner it is
+  `skill://<server>/<name>/SKILL.md`, `…/_manifest` and its files. Every file
+  is checked against the manifest's sha256 and size. Each installed skill gets
+  an `.installed-by` marker: the combiner updates its own copies, replaces a
+  server's standalone copy of the same skill, removes skills of servers that
+  are gone or disabled (not ones that are merely down), and never touches
+  skills without a marker. The convention is in
+  `docs/designs/skills-distribution.md`. The plugins run it at session start.
+- **A shared HTTP client routes a mid-call question to the chat that made the
+  call.** A handshake upstream asks on the call's own response stream; the
+  combiner tags that stream with the call, so two chats calling one shared
+  (`isolate: false`) HTTP server at once each get their own question. The
+  tag never reaches the upstream or the chat.
+- **Progress reaches the right chat on every transport**, including shared
+  stdio: it is bound to the call it belongs to.
 
 - **`combiner__server_instructions(server)`** returns an upstream server's own
   instructions: the guidance it sends MCP clients at `initialize`, or in
@@ -16,6 +36,36 @@ tagged `vX.Y.Z`.
   into its own instructions: those are sent once at connect, before upstreams
   are up, and every server's guidance in every chat would be large. Its own
   instructions, and the plugins' `instructions.txt`, now point at the tool.
+
+### Changed
+
+- **fastmcp 4.2.6.** The combiner now builds its own upstream clients (plain
+  `fastmcp.Client`s with their handlers passed at construction) behind
+  fastmcp's public `ProxyProvider`, instead of steering fastmcp's
+  `ProxyClient` through private hooks. Design and the private APIs still
+  used: `docs/designs/upstream-clients-option-b.md`.
+- **Handshake HTTP upstreams get one upstream session per chat by default**
+  (one server process, a session per chat), so their mid-call questions,
+  logs and progress go to the right chat. `isolate: false` opts a server
+  out. 2026-revision upstreams are never isolated: they manage sessions
+  themselves.
+- **Stdio upstreams stay shared by default.** A process per chat breaks
+  servers that hold something exclusive (an embedded database lock, a fixed
+  port, a single app instance). `isolate: true` opts a stdio server into a
+  process per chat. On a shared stdio server a mid-call question is declined
+  (with a warning in the log) only while another chat's call to the same
+  server is in flight.
+- **Forwarded to the chat's own upstream:** completions
+  (`completion/complete`), `notifications/roots/list_changed`, and resource
+  subscribe/unsubscribe. A per-chat upstream that asks for roots outside any
+  call is answered by its chat.
+
+### Fixed
+
+- **fastmcp's warnings reach the combiner's log file.** fastmcp's logger
+  doesn't propagate to the root logger, so a server left out of a listing
+  because it failed was logged nowhere the log file showed.
+- **Upstream notifications are forwarded again under fastmcp 4.2.6.**
 
 ## [0.26.3] — 2026-11-24
 
