@@ -39,7 +39,7 @@ import type {
     SessionStartEvent,
     CommandSpec,
 } from "./pi.js"
-import { CombinerProcess, DEFAULT_PORT, env, type LogFn } from "./combiner-process.js"
+import { CombinerProcess, DEFAULT_PORT, env, syncSkillsInBackground, type LogFn } from "./combiner-process.js"
 import { NativeCombinerConnection, activateNativeMode, waitForRegistration } from "./native/index.js"
 // ── TOOL SURFACE ───────────────────────────────────────────────────────────────
 // The mcp router (search/describe/call on the owned connection) + the native
@@ -345,6 +345,8 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 })
                 conn.rebind(connInputsFor(sessionCfg))
                 conn.setToken(sessionToken(event, ctx))
+                // Skills of the combiner's enabled servers into ~/.agents/skills (once per process).
+                syncSkillsInBackground(sessionCfg.baseUrl, clientLog)
                 // The native per-tool/resource registration runs HERE — post-setToken,
                 // the first moment the grouping token exists (a factory-time run
                 // would fail with "no grouping token set"). Subsequent re-syncs ride

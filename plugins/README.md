@@ -198,6 +198,32 @@ tools; the combiner log shows the attach.
 `$MCP_COMPANION_COMBINER_URL` (host-owned) or `PI_MCP_COMBINER_MANAGE=false` →
 instructions-only.
 
+## Skills
+
+Servers that publish a skill (svg-mcp's `svg-authoring`, cribsheet's `crib-memory`, …)
+get it installed for you. At session start each plugin runs
+`mcp-combiner skills sync` in the background:
+
+| plugin | installs into | read by |
+| --- | --- | --- |
+| Claude Code | `$CLAUDE_CONFIG_DIR/skills` (else `~/.claude/skills`) | Claude Code |
+| Pi, OpenCode | `~/.agents/skills` | Pi, OpenCode |
+
+- It installs the skill of every **enabled** server, and removes skills it installed for
+  servers you've since removed or disabled. A skill installed during a session loads from
+  the next one, if the client has already scanned its skills.
+- Each installed skill has an `.installed-by` marker. The combiner never touches a skill
+  directory without one (your own skills), and it takes over copies installed by a server's
+  own standalone installer (`svg-mcp skills install`, `crib skills install`), which then
+  leave the combiner's copy alone.
+- Turn it off with `MCP_COMBINER_SKILLS_SYNC=0` (OpenCode also takes `skills: false`).
+  Output goes to `$XDG_STATE_HOME/mcp-combiner/skills-sync.log`.
+- Run it yourself: `mcp-combiner skills status` (what would change) or
+  `mcp-combiner skills sync --target claude|agents|all`.
+
+The convention servers follow is in
+[docs/designs/skills-distribution.md](../docs/designs/skills-distribution.md).
+
 ## How the combiner is resolved
 
 All three plugins pick a combiner the same way, highest first:

@@ -12,9 +12,9 @@
 // surfaces connection state via McpStatus and reconnects), the launch is the
 // best-effort "make sure something is listening there" half. See README.md.
 
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -66,6 +66,9 @@ type Options = {
     logLevel?: string
 
     // ── Combiner invocation ───────────────────────────────────────
+    /** Install the enabled servers' skills into ~/.agents/skills at startup
+     *  (`mcp-combiner skills sync --target agents`). Default `true`. */
+    skills?: boolean
     /** Override the combiner command (else auto-resolved, see resolveCombiner). */
     command?: string
     /** Extra args passed to the combiner before the serve args. */
@@ -149,6 +152,57 @@ function resolveBinary(
         log,
         toast,
     )
+}
+
+// ── skills sync ────────────────────────────────────────────────────
+
+/** Install the enabled servers' skills into ~/.agents/skills (which OpenCode reads):
+ *  `<combiner> skills sync --target agents` (docs/designs/skills-distribution.md).
+ *  Detached and best-effort: waits for the combiner's /health, never blocks startup,
+ *  logs to $XDG_STATE_HOME/mcp-combiner/skills-sync.log. Off with `skills: false` or
+ *  MCP_COMBINER_SKILLS_SYNC=0. With no resolved command, `mcp-combiner` on PATH is used
+ *  if present; otherwise nothing runs. */
+function syncSkillsInBackground(
+    combinerUrl: string,
+    command: Command | undefined,
+    env: NodeJS.ProcessEnv,
+    log: LogFn,
+): void {
+    if (env.MCP_COMBINER_SKILLS_SYNC === "0") return
+    let base: string
+    try {
+        const u = new URL(combinerUrl)
+        base = `${u.protocol}//${u.host}`
+    } catch {
+        return
+    }
+    const cmd = command ?? (probe({ cmd: "mcp-combiner", args: [] }, env).present ? { cmd: "mcp-combiner", args: [] } : undefined)
+    if (!cmd) return
+    const logDir = join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "mcp-combiner")
+    void (async () => {
+        for (let i = 0; i < 60; i++) {
+            try {
+                const r = await fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) })
+                if (r.ok) break
+            } catch {
+                // not up yet
+            }
+            await new Promise((resolve) => setTimeout(resolve, 1000))
+        }
+        try {
+            mkdirSync(logDir, { recursive: true })
+            const out = openSync(join(logDir, "skills-sync.log"), "a")
+            const child = spawn(cmd.cmd, [...cmd.args, "skills", "sync", "--target", "agents", "--url", base], {
+                detached: true,
+                stdio: ["ignore", out, out],
+                env,
+            })
+            child.on("error", (e) => log("warn", `skills sync could not start: ${e.message}`))
+            child.unref()
+        } catch (e) {
+            log("warn", `skills sync could not start: ${e instanceof Error ? e.message : String(e)}`)
+        }
+    })()
 }
 
 // ── combiner command resolution ────────────────────────────────────
@@ -565,11 +619,13 @@ const McpCombinerPlugin: Plugin = async ({ client }, options) => {
     if (hostOwnedUrl) {
         log("info", `host owns the combiner ($MCP_COMPANION_COMBINER_URL=${hostOwnedUrl}); registering only`)
         scheduleMcpHealthCheck(client, mcpName, log, toast, 5000)
+        if (opts.skills !== false) syncSkillsInBackground(url, undefined, env, log)
         return hooks
     }
     if (!manage) {
         log("info", `manage=false; registering ${url} only (assuming the combiner is started elsewhere)`)
         scheduleMcpHealthCheck(client, mcpName, log, toast, 5000)
+        if (opts.skills !== false) syncSkillsInBackground(url, undefined, env, log)
         return hooks
     }
 
@@ -674,6 +730,7 @@ const McpCombinerPlugin: Plugin = async ({ client }, options) => {
 
     scheduleProcessHealthCheck(binary, name, env, log, toast, 2500)
     scheduleMcpHealthCheck(client, mcpName, log, toast, 5000)
+    if (opts.skills !== false) syncSkillsInBackground(url, combiner, env, log)
     return hooks
 }
 

@@ -141,6 +141,33 @@ if _claude_pid="$(find_claude_pid)"; then
   fi
 fi
 
+# --- Skills ----------------------------------------------------------------------
+# Install the enabled servers' skills into Claude Code's skills dir
+# (`mcp-combiner skills sync --target claude`; docs/designs/skills-distribution.md).
+# Detached and best-effort: SessionStart is time-boxed and the combiner may still be
+# starting, so a background job waits for /health first. Skills installed now load in
+# the next session if this one has already scanned its skills. MCP_COMBINER_SKILLS_SYNC=0
+# turns it off. Output goes to the plugin's log dir, never to stdout (the hook payload).
+_sync_skills_bg() { # _sync_skills_bg <base-url> <combiner command...>
+  [[ "${MCP_COMBINER_SKILLS_SYNC:-1}" == "0" ]] && return 0
+  local base="$1"
+  shift
+  [[ $# -gt 0 ]] || return 0
+  local slog="${XDG_STATE_HOME:-$HOME/.local/state}/mcp-combiner/skills-sync.log"
+  mkdir -p "$(dirname "$slog")" 2>/dev/null
+  (
+    for _ in $(seq 1 60); do
+      curl -fsS -m 2 "$base/health" >/dev/null 2>&1 && break
+      sleep 1
+    done
+    # Older combiners have no `skills` verb: skip quietly.
+    "$@" skills --help >/dev/null 2>&1 || exit 0
+    echo "--- $(date -u +%Y-%m-%dT%H:%M:%SZ) skills sync ($base)"
+    "$@" skills sync --target claude --url "$base"
+  ) >>"$slog" 2>&1 </dev/null &
+  disown 2>/dev/null || true
+}
+
 # --- Skip when the combiner was launched for us ----------------------------------
 # When Claude Code is spawned by CodeCompanion / mcp-companion, the host editor
 # has already started (and refcounts, via sharedserver) the combiner process, and
@@ -158,6 +185,11 @@ fi
 # port var, so this cannot change its behaviour. stop.sh MUST mirror this condition
 # — if we launch and it defers, the detach never happens and the refcount leaks.
 if [[ -n "${MCP_COMPANION_COMBINER_URL:-}" && -z "${CLAUDE_MCP_COMBINER_PORT:-}" ]]; then
+  # The host owns the combiner; still sync its skills, with a combiner on PATH if any.
+  if command -v mcp-combiner >/dev/null 2>&1; then
+    _host_base="${MCP_COMPANION_COMBINER_URL%/}"
+    _sync_skills_bg "${_host_base%/mcp}" mcp-combiner
+  fi
   exit 0
 fi
 
@@ -411,5 +443,9 @@ if ! out="$("$ss_bin" "${ss_args[@]}" 2>&1)"; then
 elif [[ -n "$out" ]]; then
   echo "$out" | sed 's/^/  /' >&2
 fi
+
+_skills_base="${url:-http://127.0.0.1:$port/mcp}"
+_skills_base="${_skills_base%/}"
+_sync_skills_bg "${_skills_base%/mcp}" "${combiner_cmd[@]}"
 
 exit 0

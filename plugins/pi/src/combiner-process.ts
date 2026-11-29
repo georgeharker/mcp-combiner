@@ -20,7 +20,7 @@
 // for every session (jiti moduleCache:false), but there is one ref per pid.
 
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -176,6 +176,65 @@ function resolveCombiner(log: LogFn): Command | undefined {
     }
 
     return undefined
+}
+
+// ── skills sync ──
+
+let skillsSyncStarted = false
+
+/** Install the enabled servers' skills into ~/.agents/skills (which Pi reads), once per
+ *  pi process: `mcp-combiner skills sync --target agents` (docs/designs/
+ *  skills-distribution.md). Detached and best-effort: it waits for the combiner's
+ *  /health, never blocks a session, and logs to $XDG_STATE_HOME/mcp-combiner/
+ *  skills-sync.log. Skills installed now load in the next session if this one has
+ *  already scanned. Off with PI_MCP_COMBINER_SKILLS_SYNC=0 (or MCP_COMBINER_SKILLS_SYNC=0).
+ *  The command is chosen without blocking probes: $PI_MCP_COMBINER_COMMAND, else
+ *  `mcp-combiner` on PATH, else `uvx mcp-combiner@<this plugin's version>`. */
+export function syncSkillsInBackground(combinerUrl: string, log: LogFn): void {
+    if (skillsSyncStarted) return
+    if ((env("PI_MCP_COMBINER_SKILLS_SYNC") ?? env("MCP_COMBINER_SKILLS_SYNC")) === "0") return
+    skillsSyncStarted = true
+    let base: string
+    try {
+        const u = new URL(combinerUrl)
+        base = `${u.protocol}//${u.host}`
+    } catch {
+        return
+    }
+    const command = env("PI_MCP_COMBINER_COMMAND")
+    const cmd: Command | undefined = command
+        ? { cmd: command, args: splitArgs(env("PI_MCP_COMBINER_ARGS")) }
+        : probe({ cmd: "mcp-combiner", args: [] }).present
+          ? { cmd: "mcp-combiner", args: [] }
+          : PLUGIN_VERSION
+            ? { cmd: "uvx", args: [`mcp-combiner@${PLUGIN_VERSION}`] }
+            : undefined
+    if (!cmd) return
+    const logDir = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "mcp-combiner")
+    void (async () => {
+        for (let i = 0; i < 60; i++) {
+            try {
+                const r = await fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) })
+                if (r.ok) break
+            } catch {
+                // not up yet
+            }
+            await new Promise((resolve) => setTimeout(resolve, 1000))
+        }
+        try {
+            mkdirSync(logDir, { recursive: true })
+            const out = openSync(join(logDir, "skills-sync.log"), "a")
+            const child = spawn(cmd.cmd, [...cmd.args, "skills", "sync", "--target", "agents", "--url", base], {
+                detached: true,
+                stdio: ["ignore", out, out],
+                env: process.env,
+            })
+            child.on("error", (e) => log("warn", `skills sync could not start: ${e.message}`))
+            child.unref()
+        } catch (e) {
+            log("warn", `skills sync could not start: ${e instanceof Error ? e.message : String(e)}`)
+        }
+    })()
 }
 
 /** True if the resolved combiner supports (needs) the `--mcp` serve flag. Unknown
