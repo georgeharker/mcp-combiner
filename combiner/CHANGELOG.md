@@ -4,6 +4,30 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.27.0-dev.3] — 2026-11-28
+
+### Fixed
+
+- **`skills sync` takes over a server's standalone copy of its skill even when
+  your config names the server differently.** A server's own installer marks
+  the copy with the server's own name (e.g. `svg-mcp`); the combiner compared
+  it with the config entry's name (e.g. `svg`) and skipped the copy. The
+  combiner now records the name each server reports for itself when it
+  connects, shows it per server in `/health` as `server_info_name`, and
+  accepts either name. Found by svg-mcp's review.
+- **`skills/list` / `skills/get`** (2026 clients):
+  - skills are read in parallel, and `skills/get` reads only the skill asked
+    for instead of listing every server's resources;
+  - a skill whose `SKILL.md` `name` doesn't match its URI is left out;
+  - a skill that is listed but can't be read or parsed is reported as such
+    by `skills/get` (internal error, with the reason) instead of "Unknown
+    skill URI", and logged once rather than on every list.
+
+### Known limitations
+
+- A resource whose URI has no `scheme://` (e.g. `urn:x`) can't be traced to
+  its server, so it stays visible in a chat where that server is off.
+
 ## [0.27.0-dev.2] — 2026-11-28
 
 ### Added

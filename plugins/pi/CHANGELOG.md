@@ -6,6 +6,13 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.27.0-dev.3] - 2026-11-28
+
+No extension changes. The combiner's skills sync now takes over a server's
+own copy of its skill even when your config names the server differently,
+and its `skills/list` for 2026 clients is faster and stricter; see the
+combiner's changelog.
+
 ## [0.27.0-dev.2] - 2026-11-28
 
 No extension changes. The combiner now hides a server's resources and prompts,
