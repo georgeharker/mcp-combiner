@@ -28,10 +28,13 @@ messages) passed **at construction**. Before, we subclassed fastmcp's `ProxyClie
 
 A handshake-era upstream's mid-call request (elicitation, sampling, roots) says nothing about which
 call it belongs to. It does arrive on a connection, though. If every chat has its own connection,
-routing is exact. So handshake upstreams are now **isolated by default**:
+routing is exact. So handshake **HTTP** upstreams are now **isolated by default**:
 
-- HTTP: N chats → N upstream sessions (one process).
-- stdio: N chats → N connections → **N processes**. This is the costly part.
+- HTTP: N chats → N upstream sessions (one process). Cheap.
+- stdio: **shared by default** (revised 2026-11-28). `isolate: true` opts a stdio server into
+  N chats → N connections → N processes. Per-chat processes break servers that hold something
+  exclusive: an embedded database lock (cribsheet in `--no-daemon` mode), a fixed port
+  (ableton-osc), a single app instance. Testing skills against cribsheet hit exactly this.
 - `isolate: false` opts out: one shared client. How a call is found then depends on the transport
   (see below). Anything that still can't be attributed is **declined with a warning**, never
   guessed.
@@ -106,9 +109,8 @@ the 4.2.6 upgrade and the forwarding additions.
 
 ## Risks / things to watch
 
-1. **stdio process count.** Each chat gets its own process per handshake stdio server. Parked clients
-   expire on TTL, but a burst of chats means a burst of processes. Mitigation: `isolate: false` per
-   server. A cap could come later.
+1. **stdio process count** (only with `isolate: true`). Each chat gets its own process. Parked
+   clients expire on TTL, but a burst of chats means a burst of processes.
 2. **Stateful HTTP upstreams that assumed one session** now see one per chat. That's correct for
    per-chat state, but servers that cache per session will warm N times.
 3. Shared **stdio** clients still decline questions when two chats' calls overlap (warning, never a

@@ -1,6 +1,7 @@
 """Audit: traffic beyond calls between a chat and its own upstream connection
 (design 01M8G4TV65) — cancellation, roots changes, resource subscriptions,
-completions. A handshake upstream, per-chat (the default), stdio."""
+completions. A handshake stdio upstream, per-chat (isolate: true; stdio is
+shared by default)."""
 
 from __future__ import annotations
 
@@ -23,7 +24,9 @@ async def _combiner(procs: ProcFactory, tmp_path: Path) -> Any:
     argv = mockserver_argv("mockup", "stdio") + ["--era-asks"]
     config = tmp_path / "servers.json"
     config.write_text(
-        json.dumps({"mcpServers": {"mockup": {"command": argv[0], "args": argv[1:]}}})
+        json.dumps(
+            {"mcpServers": {"mockup": {"command": argv[0], "args": argv[1:], "isolate": True}}}
+        )
     )
     combiner = await procs.start_combiner(
         config, extra_args=["--log-file", str(tmp_path / "combiner.log")]

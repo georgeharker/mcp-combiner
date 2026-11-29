@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -868,6 +869,60 @@ async def cmd_tools(args: argparse.Namespace) -> int:
     return 0
 
 
+async def cmd_skills(args: argparse.Namespace) -> int:
+    """``skills sync|status``: install the enabled servers' skills into the
+    clients' skill directories (docs/designs/skills-distribution.md)."""
+    from fastmcp import Client
+    from fastmcp.client.transports.http import StreamableHttpTransport
+
+    from mcp_combiner import skills_sync
+
+    roots: list[tuple[str, Path]]
+    if args.dir:
+        roots = [("dir", Path(args.dir).expanduser())]
+    else:
+        names = skills_sync.TARGETS if args.target == "all" else (args.target,)
+        roots = [(t, skills_sync.target_dir(t)) for t in names]
+
+    code, health = await _rest(args, "GET", "/health")
+    if code != 200 or not isinstance(health, dict):
+        print(f"skills: the combiner isn't reachable at {_base_url(args)}", file=sys.stderr)
+        return 1
+    servers = skills_sync.ServerStates(
+        states={n: str(s.get("state")) for n, s in health.get("servers", {}).items()},
+        disabled={n for n, s in health.get("servers", {}).items() if s.get("disabled")},
+    )
+    transport = StreamableHttpTransport(
+        f"{_base_url(args)}/mcp", headers=_auth_headers(), max_sse_event_size=MAX_SSE_EVENT_BYTES
+    )
+    async with Client(transport, mode=CLIENT_CONNECT_MODE) as client:
+        fetched, warnings = await skills_sync.fetch(client)
+
+    apply = args.skills_op == "sync" and not args.dry_run
+    report: list[dict[str, Any]] = []
+    for target, root in roots:
+        actions = skills_sync.plan(root, fetched, servers)
+        failed = skills_sync.apply(root, actions) if apply else []
+        for a in actions + failed:
+            report.append({"target": target, "dir": str(root), **a.as_json()})
+    if args.json:
+        _emit(args, {"applied": apply, "actions": report, "warnings": warnings})
+    else:
+        for w in warnings:
+            print(f"warning: {w}", file=sys.stderr)
+        for r in report:
+            if r["action"] == "current" and not args.verbose:
+                continue
+            why = f" ({r['reason']})" if r["reason"] else ""
+            verb = (
+                r["action"]
+                if apply or r["action"] in ("current", "skip")
+                else f"would {r['action']}"
+            )
+            print(f"{r['target']}: {verb} {r['skill']} [{r['server']}]{why}")
+    return 0
+
+
 async def cmd_session(args: argparse.Namespace) -> int:
     token = args.token
     if args.session_op == "status":
@@ -1118,6 +1173,24 @@ def add_ctl_parsers(subparsers: "argparse._SubParsersAction[argparse.ArgumentPar
     p.add_argument("--args", default=None, help="Tool arguments as a JSON object")
     _common(p)
     p.set_defaults(func=cmd_call)
+
+    p = subparsers.add_parser(
+        "skills",
+        help="Install the enabled servers' skills into Claude Code / Agent Skills directories",
+    )
+    p.add_argument("skills_op", choices=["sync", "status"], help="sync installs; status reports")
+    p.add_argument(
+        "--target",
+        choices=["claude", "agents", "all"],
+        default="all",
+        help="claude: $CLAUDE_CONFIG_DIR/skills or ~/.claude/skills; "
+        "agents: ~/.agents/skills (Pi, OpenCode); all (default)",
+    )
+    p.add_argument("--dir", default=None, help="Sync into this directory instead of a target")
+    p.add_argument("--dry-run", dest="dry_run", action="store_true", help="Report, change nothing")
+    p.add_argument("-v", "--verbose", action="store_true", help="Also list skills already current")
+    _common(p)
+    p.set_defaults(func=cmd_skills)
 
     p = subparsers.add_parser("tools", help="List the tools the combiner advertises")
     _common(p)

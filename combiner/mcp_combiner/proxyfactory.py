@@ -51,19 +51,25 @@ PROXY_ERRORS: Literal["raise"] = "raise"
 def _effective_isolate(srv: ServerConfig, name: str | None = None) -> bool:
     """Resolve the tri-state ``isolate`` into the actual per-chat isolation decision.
 
-    ``isolate`` is ``None`` (absent → on for handshake upstreams), ``True``
-    (forced on) or ``False`` (forced off: one shared connection). HTTP/SSE
-    servers isolate per-chat **sessions** over one shared server instance;
-    stdio servers isolate per-chat **subprocesses**
-    (one ``command`` child per chat — a stdio subprocess IS a session).
-    A 2026-era upstream handles its own sessions, so it is never isolated
-    (see mcp_combiner.upstream_era).
+    ``isolate`` is ``None`` (absent: the default below), ``True`` (forced on)
+    or ``False`` (forced off: one shared connection). HTTP/SSE servers isolate
+    per-chat **sessions** over one shared server instance; stdio servers
+    isolate per-chat **subprocesses** (one ``command`` child per chat — a
+    stdio subprocess IS a session). A 2026-era upstream handles its own
+    sessions, so it is never isolated (see mcp_combiner.upstream_era).
+
+    Defaults (design 01M8G4TV65, revised 2026-11-28): a handshake HTTP/SSE
+    upstream is per-chat (cheap: one process, N sessions); a stdio upstream is
+    SHARED — N processes break servers that hold something exclusive (an
+    embedded database lock, a fixed port, a single app instance). On a shared
+    client, stream tags route HTTP traffic exactly and progress is bound per
+    call; a shared stdio client declines questions/logs only when two chats'
+    calls overlap (mcp_combiner.fronts).
     """
     if name is not None and era_of(name) == "2026":
         return False
-    # Handshake upstreams default to one connection per chat (design
-    # 01M8G4TV65): their mid-call traffic can only be routed by the connection
-    # it arrives on. isolate: false opts a server out (one shared connection).
+    if srv.transport == Transport.STDIO and not srv.url:
+        return srv.isolate is True
     return srv.isolate is not False
 
 

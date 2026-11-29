@@ -277,6 +277,10 @@ def _setup_logging(log_level: str, log_file: str | None) -> None:
         # propagate=False on combiner_logger means the root handler won't see
         # its messages — attach explicitly.
         combiner_logger.addHandler(file_handler)
+        # fastmcp's logger doesn't propagate to root (it has its own Rich
+        # handlers), so its warnings — e.g. a provider that failed during an
+        # aggregate listing and was left out — would never reach the file.
+        logging.getLogger("fastmcp").addHandler(file_handler)
         logger.info("Logging to %s at level %s", log_path, log_level)
     else:
         # No file — still apply level globally so DEBUG-on-stderr works.
