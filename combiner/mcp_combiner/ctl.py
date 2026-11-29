@@ -891,6 +891,11 @@ async def cmd_skills(args: argparse.Namespace) -> int:
     servers = skills_sync.ServerStates(
         states={n: str(s.get("state")) for n, s in health.get("servers", {}).items()},
         disabled={n for n, s in health.get("servers", {}).items() if s.get("disabled")},
+        identities={
+            n: str(s["server_info_name"])
+            for n, s in health.get("servers", {}).items()
+            if s.get("server_info_name")
+        },
     )
     transport = StreamableHttpTransport(
         f"{_base_url(args)}/mcp", headers=_auth_headers(), max_sse_event_size=MAX_SSE_EVENT_BYTES

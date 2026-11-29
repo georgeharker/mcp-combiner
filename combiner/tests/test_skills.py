@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import pytest
 from conftest import ProcFactory, mockserver_argv
 from fastmcp import Client
@@ -288,3 +289,44 @@ async def test_skills_list_and_get_follow_the_chats_view(
         with pytest.raises(Exception, match="Unknown skill"):
             await a.get_skill_mcp(uri)
         assert [s.uri for s in (await b.list_skills_mcp()).skills] == [uri]
+
+
+def test_sync_replaces_a_standalone_copy_named_by_the_servers_own_identity(
+    tmp_path: Path,
+) -> None:
+    """A standalone installer writes the package's identity (serverInfo.name),
+    which can differ from the combiner's config key for that server."""
+    _marked(tmp_path, "demo-skill", owner="standalone", source="svg-mcp", digest="x")
+    s = _fetched(server="svg")  # configured as "svg"
+    plain = ServerStates(states={"svg": "ready"})
+    assert _kinds(plan(tmp_path, [s], plain)) == {"demo-skill": "skip"}
+    known = ServerStates(states={"svg": "ready"}, identities={"svg": "svg-mcp"})
+    assert _kinds(plan(tmp_path, [s], known)) == {"demo-skill": "update"}
+    other = ServerStates(states={"svg": "ready"}, identities={"svg": "something-else"})
+    assert _kinds(plan(tmp_path, [s], other)) == {"demo-skill": "skip"}
+
+
+async def test_health_reports_each_servers_own_name(procs: ProcFactory, tmp_path: Path) -> None:
+    """A config key that differs from the server's serverInfo.name: /health
+    carries both, and sync replaces a standalone copy keyed by the latter."""
+    write_skill(tmp_path / "skills")
+    argv = mockserver_argv("mockup", "stdio")
+    entry = {
+        "command": argv[0],
+        "args": argv[1:],
+        "env": {"MOCK_SKILLS_DIR": str(tmp_path / "skills")},
+    }
+    config = tmp_path / "servers.json"
+    config.write_text(json.dumps({"mcpServers": {"alias": entry}}))
+    combiner = await procs.start_combiner(config)
+    await combiner.wait_server_state("alias", ("ready",), timeout=60.0)
+    async with httpx2.AsyncClient() as http:
+        health = (await http.get(f"{combiner.base_url}/health", timeout=5.0)).json()
+    assert health["servers"]["alias"]["server_info_name"] == "mockup"
+
+    dest = tmp_path / "dest"
+    _marked(dest, "demo-skill", owner="standalone", source="mockup", digest="x")
+    report = await _sync(combiner, "sync", "--dir", str(dest))
+    assert [(a["action"], a["skill"]) for a in report["actions"]] == [("update", "demo-skill")]
+    marker = json.loads((dest / "demo-skill" / ".installed-by").read_text())
+    assert marker["owner"] == "mcp-combiner" and marker["source"] == "alias"

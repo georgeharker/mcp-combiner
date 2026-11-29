@@ -95,6 +95,16 @@ class ServerStates:
 
     states: dict[str, str] = field(default_factory=dict)  # name -> state
     disabled: set[str] = field(default_factory=set)
+    #: config key -> the name the server reports for itself (serverInfo.name).
+    identities: dict[str, str] = field(default_factory=dict)
+
+    def sources(self, server: str) -> set[str]:
+        """The ``source`` values that mean *server*: its config key and the name
+        it reports for itself (a standalone installer writes the latter)."""
+        names = {server}
+        if server in self.identities:
+            names.add(self.identities[server])
+        return names
 
     def gone(self, server: str) -> bool:
         """The server is removed from the config or disabled: its skill goes."""
@@ -187,7 +197,8 @@ def plan(root: Path, skills: list[FetchedSkill], servers: ServerStates) -> list[
     - ours → update when the digest changed, else current; remove when its
       server is gone/disabled, or is ready and no longer publishes it (a
       server that is merely down keeps its skill);
-    - a standalone copy from the same server → replaced (the combiner wins);
+    - a standalone copy from the same server (its config key or the name it
+      reports for itself) → replaced (the combiner wins);
     - unmarked (user-authored) or from another source → skipped, warned;
     - two servers publishing one name → both skipped, warned.
     """
@@ -210,7 +221,11 @@ def plan(root: Path, skills: list[FetchedSkill], servers: ServerStates) -> list[
         marker = read_marker(d)
         if marker is None:
             actions.append(Action("skip", name, s.server, "exists and isn't installed by us"))
-        elif marker.get("source") != s.server:
+        elif marker.get("owner") == OWNER and marker.get("source") != s.server:
+            actions.append(
+                Action("skip", name, s.server, f"installed from {marker.get('source')!r}")
+            )
+        elif marker.get("owner") != OWNER and marker.get("source") not in servers.sources(s.server):
             actions.append(
                 Action("skip", name, s.server, f"installed from {marker.get('source')!r}")
             )

@@ -41,13 +41,20 @@ Every installer writes a JSON file `.installed-by` in each skill directory it in
 ```json
 {
   "owner": "mcp-combiner",          // or "standalone"
-  "source": "svg-mcp",              // the server the skill came from
+  "source": "svg-mcp",              // the server the skill came from (see below)
   "skill": "svg-authoring",
   "version": "0.11.0",              // the source's version, informational
   "digest": "sha256:…",             // sha256 of the _manifest JSON (or of SKILL.md alone)
   "installed_at": "2026-11-28T10:00:00Z"
 }
 ```
+
+`source` names the server. A standalone installer writes the package's own identity, which
+is the name the server reports in `serverInfo` (e.g. `svg-mcp`). The combiner writes its
+config key for the server, which can differ (a user may call the entry `svg`). So the
+combiner treats a standalone copy as the **same source** when its `source` equals either
+the config key or that server's `serverInfo.name`, which `/health` reports per server as
+`server_info_name`.
 
 Rules:
 

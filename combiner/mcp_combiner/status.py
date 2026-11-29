@@ -57,7 +57,14 @@ def build_server_status(
         # (warming) rung of the tri-state HTTP servers get before "ready". We do
         # NOT assume ready just because it is mounted.
         state = "connected"
-    return info.model_copy(update={"state": _overlay_backing_state(name, state)})
+    from mcp_combiner import instructions
+
+    return info.model_copy(
+        update={
+            "state": _overlay_backing_state(name, state),
+            "server_info_name": instructions.identity(name),
+        }
+    )
 
 
 def _overlay_backing_state(name: str, state: str) -> str:

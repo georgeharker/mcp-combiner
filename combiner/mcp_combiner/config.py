@@ -739,6 +739,9 @@ class ServerStatusInfo(BaseModel):
     """externalServers key if this server has a non-owned backing process, else ``None``."""
     collections: list[str] = Field(default_factory=list)
     """The collections this server belongs to (empty: not governed by collections)."""
+    server_info_name: str | None = None
+    """The name the upstream reports for itself (``serverInfo.name``), once
+    connected; may differ from the config key (skills ownership uses it)."""
     state: str = "unknown"
     """Runtime lifecycle state: ``"ready"``, ``"connected"`` (session up, tools
     warming), ``"disconnected"``, ``"auth_failed"``, or ``"disabled"``. Overlaid

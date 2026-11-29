@@ -124,6 +124,9 @@ def _repairing(
             from mcp_combiner import instructions
 
             instructions.record(server, raw.get("instructions") if isinstance(raw, dict) else None)
+            instructions.record_identity(
+                server, raw.get("serverInfo") if isinstance(raw, dict) else None
+            )
         return raw
 
     return send_raw_request
