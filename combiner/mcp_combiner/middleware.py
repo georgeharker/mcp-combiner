@@ -18,8 +18,9 @@ from typing import Any, ClassVar, TypeGuard, cast
 
 import mcp.types as mt
 from fastmcp.exceptions import FastMCPError, NotFoundError, PromptError, ResourceError, ToolError
-from fastmcp.prompts.base import InputRequiredPromptResult, PromptResult
-from fastmcp.resources.base import InputRequiredResourceResult, ResourceResult
+from fastmcp.prompts.base import InputRequiredPromptResult, Prompt, PromptResult
+from fastmcp.resources.base import InputRequiredResourceResult, Resource, ResourceResult
+from fastmcp.resources.template import ResourceTemplate
 from fastmcp.server.context import Context
 from fastmcp.server.dependencies import get_http_headers
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
@@ -487,6 +488,46 @@ class ToolProcessingMiddleware(Middleware):
                 await asyncio.sleep(min(delay, deadline - now))
                 delay = min(delay * 2, 10.0)
 
+    # -- per-chat availability beyond tools --------------------------------
+    # A server off for a chat (per-chat disable, or a collection that is off)
+    # hides its resources, templates and prompts too, and refuses reads/gets,
+    # as for its tools. skill:// resources are resources, so a chat's skills
+    # follow the same rule (and the skills extension, which lists through
+    # here: mcp_combiner.skills_extension).
+
+    async def on_list_resources(
+        self,
+        context: MiddlewareContext[mt.ListResourcesRequest],
+        call_next: CallNext[mt.ListResourcesRequest, Sequence[Resource]],
+    ) -> Sequence[Resource]:
+        resources = await call_next(context)
+        blocked = _blocked_servers(context)
+        if not blocked:
+            return resources
+        return [r for r in resources if _server_of_uri(str(r.uri)) not in blocked]
+
+    async def on_list_resource_templates(
+        self,
+        context: MiddlewareContext[mt.ListResourceTemplatesRequest],
+        call_next: CallNext[mt.ListResourceTemplatesRequest, Sequence[ResourceTemplate]],
+    ) -> Sequence[ResourceTemplate]:
+        templates = await call_next(context)
+        blocked = _blocked_servers(context)
+        if not blocked:
+            return templates
+        return [t for t in templates if _server_of_uri(str(t.uri_template)) not in blocked]
+
+    async def on_list_prompts(
+        self,
+        context: MiddlewareContext[mt.ListPromptsRequest],
+        call_next: CallNext[mt.ListPromptsRequest, Sequence[Prompt]],
+    ) -> Sequence[Prompt]:
+        prompts = await call_next(context)
+        blocked = _blocked_servers(context)
+        if not blocked:
+            return prompts
+        return [p for p in prompts if _server_of_tool(str(p.name)) not in blocked]
+
     async def on_read_resource(
         self,
         context: MiddlewareContext[mt.ReadResourceRequestParams],
@@ -494,6 +535,9 @@ class ToolProcessingMiddleware(Middleware):
     ) -> ResourceResult:
         """Bridge input asks across eras on resource reads (as for tools)."""
         uri = str(context.message.uri) if context.message else ""
+        server = _server_of_uri(uri)
+        if server is not None and server in _blocked_servers(context):
+            raise NotFoundError(_unavailable_message(f"Resource '{uri}'", server, context))
         try:
             result: ResourceResult = await _bridge_asks(
                 context, call_next, _server_of_uri(uri), InputRequiredResourceResult
@@ -509,6 +553,9 @@ class ToolProcessingMiddleware(Middleware):
     ) -> PromptResult:
         """Bridge input asks across eras on prompts (as for tools)."""
         name = str(context.message.name) if context.message else ""
+        server = _server_of_tool(name)
+        if server is not None and server in _blocked_servers(context):
+            raise NotFoundError(_unavailable_message(f"Prompt '{name}'", server, context))
         try:
             result: PromptResult = await _bridge_asks(
                 context, call_next, _server_of_tool(name), InputRequiredPromptResult
@@ -1011,8 +1058,12 @@ def _url_required_in(exc: BaseException) -> UrlElicitationRequiredError | None:
     return None
 
 
-def _blocked_message(tool_name: str, server: str, session_id: str | None) -> str:
-    """Why *server* is unavailable to this chat, and what turns it back on."""
+def _blocked_message(
+    tool_name: str, server: str, session_id: str | None, subject: str | None = None
+) -> str:
+    """Why *server* is unavailable to this chat, and what turns it back on.
+    *subject* names what was asked for (default: the tool)."""
+    what = subject or f"Tool '{tool_name}'"
     config = RUNTIME.config
     sessions = RUNTIME.sessions
     ref = sessions.chat_ref(session_id)
@@ -1020,12 +1071,12 @@ def _blocked_message(tool_name: str, server: str, session_id: str | None) -> str
         srv = config.servers.get(server)
         names = ", ".join(c for c in (srv.collections if srv else []) if c in config.collections)
         return (
-            f"Tool '{tool_name}' is unavailable — server '{server}' is in collection(s) "
+            f"{what} is unavailable — server '{server}' is in collection(s) "
             f"{names}, which are off for this chat. Use combiner__session_enable_collection "
             "or combiner__session_enable_server to turn it on here."
         )
     return (
-        f"Tool '{tool_name}' is unavailable — server '{server}' is disabled for this "
+        f"{what} is unavailable — server '{server}' is disabled for this "
         "session. Use combiner__session_enable_server to re-enable it."
     )
 
@@ -1050,6 +1101,26 @@ def _for_client(error: UrlElicitationRequiredError, fctx: Context | None) -> Exc
         return error
     steps = "; ".join(f"{e.message}: {e.url}" for e in error.elicitations) or str(error)
     return ToolError(f"A step in the browser is needed first ({steps}). Open it, then retry.")
+
+
+def _blocked_servers(context: MiddlewareContext[Any]) -> set[str]:
+    """The servers off for the chat making this request (per-chat disables and
+    collections that are off); empty outside a chat."""
+    if context.fastmcp_context is None:
+        return set()
+    try:
+        return set(RUNTIME.sessions.effective_disabled(context.fastmcp_context.session_id))
+    except (RuntimeError, AttributeError):
+        return set()
+
+
+def _unavailable_message(what: str, server: str, context: MiddlewareContext[Any]) -> str:
+    """Why *what* (a resource or prompt of *server*) is unavailable to this chat."""
+    try:
+        sid = context.fastmcp_context.session_id if context.fastmcp_context else None
+    except (RuntimeError, AttributeError):
+        sid = None
+    return _blocked_message("", server, sid, subject=what)
 
 
 def _server_of_tool(name: str) -> str | None:

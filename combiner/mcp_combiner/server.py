@@ -492,6 +492,12 @@ def create_combiner(
     from mcp_combiner.meta_tools import register_meta_tools
 
     register_meta_tools(combiner, config, conn_manager, proc_manager)
+
+    # skills/list + skills/get for 2026 clients, from each chat's filtered view
+    # of the skill:// resources (public extension API; mcp_combiner.skills_extension).
+    from mcp_combiner.skills_extension import CombinerSkillsExtension
+
+    combiner.add_extension(CombinerSkillsExtension())
     _combiner_instance = combiner
     RUNTIME.combiner = combiner
 

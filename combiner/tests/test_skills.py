@@ -14,8 +14,10 @@ from typing import Any
 import pytest
 from conftest import ProcFactory, mockserver_argv
 from fastmcp import Client
+from fastmcp.skills import SkillsClientExtension
 from mcp.types import TextResourceContents
 
+from mcp_combiner.era import OFFER_2026_ENV
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 from mcp_combiner.skills_sync import FetchedSkill, ServerStates, apply, plan, skill_roots
 
@@ -40,7 +42,12 @@ def write_skill(root: Path, name: str = "demo-skill", body: str = SKILL_MD) -> P
     return d
 
 
-async def start(procs: ProcFactory, tmp_path: Path, servers: dict[str, Path | None]) -> Any:
+async def start(
+    procs: ProcFactory,
+    tmp_path: Path,
+    servers: dict[str, Path | None],
+    env: dict[str, str] | None = None,
+) -> Any:
     entries: dict[str, Any] = {}
     for name, skills in servers.items():
         argv = mockserver_argv(name, "stdio")
@@ -51,7 +58,7 @@ async def start(procs: ProcFactory, tmp_path: Path, servers: dict[str, Path | No
     config = tmp_path / "servers.json"
     config.write_text(json.dumps({"mcpServers": entries}))
     combiner = await procs.start_combiner(
-        config, extra_args=["--log-file", str(tmp_path / "combiner.log")]
+        config, env=env, extra_args=["--log-file", str(tmp_path / "combiner.log")]
     )
     for name in servers:
         await combiner.wait_server_state(name, ("ready",), timeout=60.0)
@@ -222,3 +229,62 @@ async def test_skills_sync_installs_an_upstream_skill(procs: ProcFactory, tmp_pa
 
     again = await _sync(combiner, "status", "--dir", str(dest))
     assert [a["action"] for a in again["actions"]] == ["current"]
+
+
+async def test_a_server_off_for_a_chat_hides_its_skill_resources(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    """Per-chat availability covers resources and templates (skill:// included),
+    not only tools: chat A turns the server off and no longer sees or reads them;
+    chat B is unaffected."""
+    write_skill(tmp_path / "skills")
+    combiner = await start(procs, tmp_path, {"mockup": tmp_path / "skills"})
+    a = Client(f"{combiner.mcp_url}/chat-skills-aaaa", mode=CLIENT_CONNECT_MODE)
+    b = Client(f"{combiner.mcp_url}/chat-skills-bbbb", mode=CLIENT_CONNECT_MODE)
+    async with a, b:
+        await a.call_tool("combiner__session_disable_server", {"server_name": "mockup"})
+        a_uris = [str(r.uri) for r in await a.list_resources()]
+        a_templates = [t.uri_template for t in await a.list_resource_templates()]
+        b_uris = [str(r.uri) for r in await b.list_resources()]
+        with pytest.raises(Exception, match="unavailable"):
+            await a.read_resource("skill://mockup/demo-skill/SKILL.md")
+        assert await _text(b, "skill://mockup/demo-skill/SKILL.md") == SKILL_MD
+    assert not any(u.startswith("skill://mockup/") for u in a_uris), a_uris
+    assert not any(t.startswith("skill://mockup/") for t in a_templates), a_templates
+    assert "skill://mockup/demo-skill/SKILL.md" in b_uris
+
+
+# ── skills/list + skills/get (2026 clients) ──────────────────────────────
+
+
+async def test_skills_list_and_get_follow_the_chats_view(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    """A 2026 client's skills/list|get come from its own view of the skill://
+    resources: per-chat availability applies, and the entry's digests match
+    the served manifest."""
+    write_skill(tmp_path / "skills")
+    combiner = await start(
+        procs, tmp_path, {"mockup": tmp_path / "skills"}, env={OFFER_2026_ENV: "1"}
+    )
+    uri = "skill://mockup/demo-skill/SKILL.md"
+    a = Client(f"{combiner.mcp_url}/chat-sk26-aaaa", extensions=[SkillsClientExtension()])
+    b = Client(f"{combiner.mcp_url}/chat-sk26-bbbb", extensions=[SkillsClientExtension()])
+    async with a, b:
+        listed = await a.list_skills_mcp()
+        assert [s.uri for s in listed.skills] == [uri]
+        entry = listed.skills[0]
+        assert entry.frontmatter.name == "demo-skill"
+        manifest = json.loads(await _text(a, "skill://mockup/demo-skill/_manifest"))
+        assert isinstance(entry.resources, list)
+        assert {(r.uri, r.digest, r.size) for r in entry.resources} == {
+            (f"skill://mockup/demo-skill/{f['path']}", f["hash"], f["size"])
+            for f in manifest["files"]
+        }
+        assert (await a.get_skill_mcp(uri)).skill.uri == uri
+
+        await a.call_tool("combiner__session_disable_server", {"server_name": "mockup"})
+        assert (await a.list_skills_mcp()).skills == []
+        with pytest.raises(Exception, match="Unknown skill"):
+            await a.get_skill_mcp(uri)
+        assert [s.uri for s in (await b.list_skills_mcp()).skills] == [uri]
