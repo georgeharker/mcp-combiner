@@ -15,11 +15,16 @@ import httpx2
 import pytest
 from conftest import ProcFactory, mockserver_argv
 from fastmcp import Client
-from fastmcp.skills import SkillsClientExtension
+from fastmcp.skills import ListSkillsResult, SkillsClientExtension
+from fastmcp.skills.models import ListSkillsParams, ListSkillsRequest
+from mcp.shared.exceptions import MCPError
 from mcp.types import TextResourceContents
+from mcp_types import METHOD_NOT_FOUND
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from mcp_combiner.era import OFFER_2026_ENV
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
+from mcp_combiner.skills_extension import entry_from
 from mcp_combiner.skills_sync import FetchedSkill, ServerStates, apply, plan, skill_roots
 
 pytestmark = pytest.mark.e2e
@@ -330,3 +335,70 @@ async def test_health_reports_each_servers_own_name(procs: ProcFactory, tmp_path
     assert [(a["action"], a["skill"]) for a in report["actions"]] == [("update", "demo-skill")]
     marker = json.loads((dest / "demo-skill" / ".installed-by").read_text())
     assert marker["owner"] == "mcp-combiner" and marker["source"] == "alias"
+
+
+# ── review follow-ups ────────────────────────────────────────────────────
+
+
+def test_an_entry_whose_name_disagrees_with_its_uri_is_refused() -> None:
+    manifest = json.dumps(
+        {"skill": "bar", "files": [{"path": "SKILL.md", "hash": "sha256:" + "0" * 64, "size": 1}]}
+    )
+    skill_md = "---\nname: foo\ndescription: d\n---\n# x\n"
+    with pytest.raises(ValueError, match="names the skill 'foo'"):
+        entry_from("srv", "bar", manifest, skill_md)
+    with pytest.raises(ValueError, match="malformed _manifest"):
+        entry_from("srv", "foo", "{not json", skill_md)
+
+
+async def test_a_pre_2026_client_gets_method_not_found_for_skills_list(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    write_skill(tmp_path / "skills")
+    combiner = await start(procs, tmp_path, {"mockup": tmp_path / "skills"})
+    async with Client(f"{combiner.mcp_url}/chat-sk-old", mode=CLIENT_CONNECT_MODE) as c:
+        assert c.protocol_version not in MODERN_PROTOCOL_VERSIONS
+        with pytest.raises(MCPError) as err:
+            await c.session.send_request(
+                ListSkillsRequest(params=ListSkillsParams()), ListSkillsResult
+            )
+    assert err.value.error.code == METHOD_NOT_FOUND
+
+
+async def test_a_collection_that_is_off_hides_prompts_and_resources(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    """A server in a collection that is off for this chat (another chat turned
+    it on, so the server runs): its prompts and resources are hidden and
+    refused here until this chat turns the collection on too."""
+    write_skill(tmp_path / "skills")
+    argv = mockserver_argv("mockup", "stdio", era_asks=True)
+    entry = {
+        "command": argv[0],
+        "args": argv[1:],
+        "env": {"MOCK_SKILLS_DIR": str(tmp_path / "skills")},
+        "collections": ["extra"],
+    }
+    config = tmp_path / "servers.json"
+    config.write_text(
+        json.dumps({"collections": {"extra": {"enabled": False}}, "mcpServers": {"mockup": entry}})
+    )
+    combiner = await procs.start_combiner(config)
+    other = Client(f"{combiner.mcp_url}/chat-sk-coll-on", mode=CLIENT_CONNECT_MODE)
+    c = Client(f"{combiner.mcp_url}/chat-sk-coll-off", mode=CLIENT_CONNECT_MODE)
+    async with other, c:
+        await other.call_tool("combiner__session_enable_collection", {"collection": "extra"})
+        await combiner.wait_server_state("mockup", ("ready",), timeout=60.0)
+
+        prompts = [p.name for p in await c.list_prompts()]
+        uris = [str(r.uri) for r in await c.list_resources()]
+        assert not any(n.startswith("mockup_") for n in prompts), prompts
+        assert not any(u.startswith("skill://mockup/") for u in uris), uris
+        with pytest.raises(Exception, match="collection"):
+            await c.get_prompt("mockup_pick_color", {"color": "red"})
+        with pytest.raises(Exception, match="collection"):
+            await c.read_resource("skill://mockup/demo-skill/SKILL.md")
+
+        await c.call_tool("combiner__session_enable_collection", {"collection": "extra"})
+        assert "mockup_pick_color" in [p.name for p in await c.list_prompts()]
+        assert await _text(c, "skill://mockup/demo-skill/SKILL.md") == SKILL_MD

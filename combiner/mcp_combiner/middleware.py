@@ -494,6 +494,9 @@ class ToolProcessingMiddleware(Middleware):
     # as for its tools. skill:// resources are resources, so a chat's skills
     # follow the same rule (and the skills extension, which lists through
     # here: mcp_combiner.skills_extension).
+    # Known gap: a resource whose URI has no "scheme://" (e.g. "urn:x") isn't
+    # namespaced by fastmcp, so it can't be traced to its server and stays
+    # visible and readable in a chat where that server is off.
 
     async def on_list_resources(
         self,

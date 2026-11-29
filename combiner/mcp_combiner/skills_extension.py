@@ -27,17 +27,19 @@ Public API used: ``ServerExtension``, ``MethodBinding``, ``FastMCP.add_extension
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Sequence
 from typing import Any
 
+from fastmcp.exceptions import NotFoundError
 from fastmcp.server.extensions import MethodBinding, ServerExtension
 from fastmcp.skills import GetSkillResult, ListSkillsResult, MCPSkill, Skill
 from fastmcp.skills.models import GetSkillParams, ListSkillsParams, SkillResource
 from fastmcp.utilities.pagination import paginate_request
 from mcp.shared.exceptions import MCPError
-from mcp_types import INVALID_PARAMS
+from mcp_types import INTERNAL_ERROR, INVALID_PARAMS
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from mcp_combiner.listpaging import list_page_size
@@ -47,6 +49,21 @@ logger = logging.getLogger("mcp-combiner")
 
 #: The SEP-2640 extension identifier (advertised under capabilities.extensions).
 SKILLS_EXTENSION_ID = "io.modelcontextprotocol/skills"
+
+#: JSON-RPC "resource not found": what the combiner's outermost middleware
+#: (fastmcp's ErrorHandlingMiddleware) turns a NotFoundError into.
+RESOURCE_NOT_FOUND = -32002
+
+#: Skills read at once while building a listing (two upstream reads each).
+_READ_CONCURRENCY = 8
+
+#: Failures already logged (server, skill, reason): a broken skill is logged
+#: once, not on every skills/list.
+_reported: set[tuple[str, str, str]] = set()
+
+
+class SkillLoadError(Exception):
+    """A skill that is listed but couldn't be read or parsed."""
 
 
 def _text(result: Any) -> str:
@@ -71,6 +88,8 @@ def entry_from(server: str, name: str, manifest_text: str, skill_md: str) -> MCP
     except (ValueError, KeyError, TypeError) as exc:
         raise ValueError(f"malformed _manifest: {exc}") from exc
     frontmatter = Skill.from_files({"SKILL.md": skill_md}).frontmatter
+    if frontmatter.name != name:
+        raise ValueError(f"SKILL.md names the skill {frontmatter.name!r}, its URI {name!r}")
     return MCPSkill(uri=f"{base}/SKILL.md", frontmatter=frontmatter, resources=resources)
 
 
@@ -101,25 +120,64 @@ class CombinerSkillsExtension(ServerExtension):
         resources = await self.server.list_resources()
         return skill_roots([str(r.uri) for r in resources])
 
-    async def _entry(self, server: str, name: str) -> MCPSkill | None:
+    async def _load(self, server: str, name: str) -> MCPSkill:
+        """*server*'s skill *name*, read through the calling chat's view.
+
+        Raises ``NotFoundError`` when the chat can't see it (server off for the
+        chat, or no such skill) and :class:`SkillLoadError` when it exists but
+        can't be read or parsed."""
         base = f"{SKILL_SCHEME}{server}/{name}"
         try:
-            manifest = _text(await self.server.read_resource(f"{base}/_manifest"))
-            skill_md = _text(await self.server.read_resource(f"{base}/SKILL.md"))
-            return entry_from(server, name, manifest, skill_md)
+            manifest_result, skill_md_result = await asyncio.gather(
+                self.server.read_resource(f"{base}/_manifest"),
+                self.server.read_resource(f"{base}/SKILL.md"),
+            )
+        except NotFoundError:
+            raise
+        except MCPError as exc:
+            if exc.error.code == RESOURCE_NOT_FOUND:
+                raise NotFoundError(str(exc)) from exc
+            raise SkillLoadError(f"could not be read: {exc}") from exc
         except Exception as exc:
-            logger.warning("skills: %s/%s left out of skills/list: %s", server, name, exc)
-            return None
+            raise SkillLoadError(f"could not be read: {exc}") from exc
+        try:
+            return entry_from(server, name, _text(manifest_result), _text(skill_md_result))
+        except Exception as exc:
+            raise SkillLoadError(str(exc)) from exc
+
+    async def _entry(self, server: str, name: str, limit: asyncio.Semaphore) -> MCPSkill | None:
+        """For a listing: the entry, or None (logged once per distinct reason)."""
+        async with limit:
+            try:
+                return await self._load(server, name)
+            except (NotFoundError, SkillLoadError) as exc:
+                key = (server, name, str(exc))
+                if key not in _reported:
+                    _reported.add(key)
+                    logger.warning("skills: %s/%s left out of skills/list: %s", server, name, exc)
+                return None
 
     async def _handle_list(self, context: Any, params: ListSkillsParams) -> ListSkillsResult:
-        entries = [e for s, n in await self._roots() if (e := await self._entry(s, n)) is not None]
+        limit = asyncio.Semaphore(_READ_CONCURRENCY)
+        loaded = await asyncio.gather(*(self._entry(s, n, limit) for s, n in await self._roots()))
+        entries = [e for e in loaded if e is not None]
         page, next_cursor = paginate_request(entries, params.cursor, list_page_size())
         return ListSkillsResult(skills=page, next_cursor=next_cursor)
 
     async def _handle_get(self, context: Any, params: GetSkillParams) -> GetSkillResult:
-        for server, name in await self._roots():
-            if params.uri == f"{SKILL_SCHEME}{server}/{name}/SKILL.md":
-                entry = await self._entry(server, name)
-                if entry is not None:
-                    return GetSkillResult(skill=entry)
-        raise MCPError(code=INVALID_PARAMS, message=f"Unknown skill URI: {params.uri}")
+        # Read the one skill directly: the resource path refuses a server that
+        # is off for the chat, so no listing is needed to check visibility.
+        roots = skill_roots([params.uri])
+        if not roots:
+            raise MCPError(code=INVALID_PARAMS, message=f"Unknown skill URI: {params.uri}")
+        server, name = roots[0]
+        try:
+            return GetSkillResult(skill=await self._load(server, name))
+        except NotFoundError:
+            raise MCPError(
+                code=INVALID_PARAMS, message=f"Unknown skill URI: {params.uri}"
+            ) from None
+        except SkillLoadError as exc:
+            raise MCPError(
+                code=INTERNAL_ERROR, message=f"Skill {params.uri} could not be loaded: {exc}"
+            ) from exc
