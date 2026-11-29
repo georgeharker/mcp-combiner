@@ -86,20 +86,20 @@ def _for_call(
     opts: CallOptions | None,
 ) -> tuple[Mapping[str, Any] | None, CallOptions | None]:
     """*params* / *opts* for a request made inside a client call
-    (mcp_combiner.fronts): its progress callback bound to the call, and — when
+    (mcp_combiner.inflight): its progress callback bound to the call, and — when
     the transport tags streams — its params stamped with the call's tag."""
-    from mcp_combiner import fronts
+    from mcp_combiner import inflight
 
-    front = fronts.active()
-    if front is None or (session.server_name is not None and front.server != session.server_name):
+    call = inflight.active()
+    if call is None or (session.server_name is not None and call.server != session.server_name):
         return params, opts
     on_progress = opts.get("on_progress") if opts is not None else None
     if opts is not None and on_progress is not None:
-        opts = cast(CallOptions, {**opts, "on_progress": fronts.bind_progress(front, on_progress)})
+        opts = cast(CallOptions, {**opts, "on_progress": inflight.bind_progress(call, on_progress)})
     if session.tag_calls and method not in _UNTAGGED_METHODS:
         stamped = dict(params or {})
         meta = stamped.get("_meta")
-        stamped["_meta"] = {**(meta if isinstance(meta, dict) else {}), fronts.TAG_KEY: front.tag}
+        stamped["_meta"] = {**(meta if isinstance(meta, dict) else {}), inflight.TAG_KEY: call.tag}
         params = stamped
     return params, opts
 

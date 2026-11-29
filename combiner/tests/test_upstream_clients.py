@@ -1,6 +1,6 @@
 """Spike (option B): non-isolated stdio upstreams through a persistent plain
 client the combiner builds (mcp_combiner.upstream_clients), with mid-call
-traffic routed by mcp_combiner.fronts — not fastmcp's ProxyClient."""
+traffic routed by mcp_combiner.inflight — not fastmcp's ProxyClient."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
 
 from mcp_combiner.era import OFFER_2026_ENV
-from mcp_combiner.fronts import TAG_KEY
+from mcp_combiner.inflight import TAG_KEY
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 
 pytestmark = pytest.mark.e2e

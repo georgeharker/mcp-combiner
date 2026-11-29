@@ -116,7 +116,7 @@ class _TaggingWriter:
         if isinstance(item, SessionMessage) and isinstance(
             item.message, mt.JSONRPCRequest | mt.JSONRPCNotification
         ):
-            from mcp_combiner.fronts import TAG_KEY
+            from mcp_combiner.inflight import TAG_KEY
 
             params = dict(item.message.params or {})
             meta = params.get("_meta")
@@ -132,14 +132,14 @@ class _TaggingWriter:
 
 class CallTaggingTransport(StreamableHTTPTransport):
     """The SDK's streamable-HTTP transport, tying a call's mid-call traffic to
-    the call (mcp_combiner.fronts, "stream tags"): a request stamped with a
+    the call (mcp_combiner.inflight, "stream tags"): a request stamped with a
     call's tag is posted WITHOUT it, and what arrives on its response stream
     is tagged with it. Overrides one SDK method (``_handle_post_request``),
     wrapping it: the POST, its SSE stream and any reconnection all read the
     request context it is handed."""
 
     async def _handle_post_request(self, ctx: RequestContext) -> None:
-        from mcp_combiner.fronts import TAG_KEY
+        from mcp_combiner.inflight import TAG_KEY
 
         message = ctx.session_message.message
         meta = (

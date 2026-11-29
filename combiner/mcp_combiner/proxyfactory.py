@@ -64,7 +64,7 @@ def _effective_isolate(srv: ServerConfig, name: str | None = None) -> bool:
     embedded database lock, a fixed port, a single app instance). On a shared
     client, stream tags route HTTP traffic exactly and progress is bound per
     call; a shared stdio client declines questions/logs only when two chats'
-    calls overlap (mcp_combiner.fronts).
+    calls overlap (mcp_combiner.inflight).
     """
     if name is not None and era_of(name) == "2026":
         return False

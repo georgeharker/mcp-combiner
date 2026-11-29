@@ -5,7 +5,7 @@ constructor, so nothing is patched after construction and fastmcp has nothing
 to re-bind. They replace fastmcp's ``ProxyClient`` / ``StatefulProxyClient``
 (and the private hooks the combiner used to steer them) behind a public
 ``ProxyProvider``. An upstream's mid-call traffic is routed to the client
-request it belongs to through :mod:`mcp_combiner.fronts`:
+request it belongs to through :mod:`mcp_combiner.inflight`:
 
 - elicitation / sampling / roots: a 2026 client's request parks the question
   on its held call (:mod:`mcp_combiner.heldcalls`); a handshake client is
@@ -32,24 +32,24 @@ from fastmcp import Client
 from fastmcp.client.logging import LogMessage
 from fastmcp.client.transports import ClientTransport
 
-from mcp_combiner import fronts
+from mcp_combiner import inflight
 
 logger = logging.getLogger("mcp-combiner")
 
 
-def _front(server: str, token: str | None, meta: Any = None) -> fronts.Front | None:
+def _call(server: str, token: str | None, meta: Any = None) -> inflight.Call | None:
     """The call *server*'s traffic belongs to (*meta*: the traffic's ``_meta``,
     carrying the call's stream tag when the transport tags streams)."""
-    return fronts.current(server, token, fronts.tag_of(meta))
+    return inflight.current(server, token, inflight.tag_of(meta))
 
 
 def _untagged(request: mt.InputRequest) -> mt.InputRequest:
     """*request* without the stream tag (it never reaches the chat)."""
     params = getattr(request, "params", None)
-    if params is None or fronts.tag_of(params.meta) is None:
+    if params is None or inflight.tag_of(params.meta) is None:
         return request
     return request.model_copy(
-        update={"params": params.model_copy(update={"meta": fronts.without_tag(params.meta)})}
+        update={"params": params.model_copy(update={"meta": inflight.without_tag(params.meta)})}
     )
 
 
@@ -59,17 +59,17 @@ async def _ask(
     """Put *request* to the client request in flight for *server*."""
     from mcp_combiner import asks, heldcalls
 
-    front = _front(server, token, meta)
+    call = _call(server, token, meta)
     request = _untagged(request)
-    if front is None:
+    if call is None:
         logger.info("'%s' asked for input with no client request in flight; declining", server)
         return None
-    if front.era_2026:
-        held = heldcalls.held_for(front.token, front.request_id)
+    if call.era_2026:
+        held = heldcalls.held_for(call.token, call.request_id)
         if held is None:
             return None
         return await heldcalls.park(held, kind, request)
-    return await asks.ask_live(front, request)
+    return await asks.ask_live(call, request)
 
 
 async def _roots_from_chat(connection: Any) -> mt.ListRootsResult | None:
@@ -114,7 +114,7 @@ def handlers(server: str, *, token: str | None = None, target: Any = None) -> di
     async def roots(context: Any) -> list[mt.Root]:
         answer: mt.InputResponse | None
         meta = getattr(context, "meta", None)
-        if _front(server, token, meta) is None and target is not None:
+        if _call(server, token, meta) is None and target is not None:
             # No call in flight (e.g. the upstream re-reads roots after the chat
             # said they changed): a per-chat client asks its own chat directly.
             answer = await _roots_from_chat(target)
@@ -125,21 +125,21 @@ def handlers(server: str, *, token: str | None = None, target: Any = None) -> di
         raise RuntimeError("The client did not answer the roots request")
 
     async def progress(value: float, total: float | None, message: str | None) -> None:
-        front = _front(server, token)
-        if front is None or front.progress_token is None:
+        call = _call(server, token)
+        if call is None or call.progress_token is None:
             return
         with contextlib.suppress(Exception):
-            await front.session.send_progress_notification(
-                progress_token=front.progress_token,
+            await call.session.send_progress_notification(
+                progress_token=call.progress_token,
                 progress=value,
                 total=total,
                 message=message,
-                related_request_id=str(front.request_id),
+                related_request_id=str(call.request_id),
             )
 
     async def log(message: LogMessage) -> None:
-        front = _front(server, token, message.meta)
-        if front is None:
+        call = _call(server, token, message.meta)
+        if call is None:
             return
         data = message.data
         if isinstance(data, dict) and isinstance(data.get("msg"), str):
@@ -147,11 +147,11 @@ def handlers(server: str, *, token: str | None = None, target: Any = None) -> di
         else:
             text = data if isinstance(data, str) else json.dumps(data)
         with contextlib.suppress(Exception):
-            await front.session.send_log_message(
+            await call.session.send_log_message(
                 level=message.level,
                 data=text,
                 logger=message.logger,
-                related_request_id=front.request_id,
+                related_request_id=call.request_id,
             )
 
     return {
@@ -181,7 +181,7 @@ def build(
     proxy answers through these callbacks inside the client's request, so they
     are :mod:`mcp_combiner.asks`' (which keep the URL re-poll and round-cap
     rules); a handshake upstream asks mid-call on the receive loop, so they
-    route through :mod:`mcp_combiner.fronts`. Progress, logs and resource
+    route through :mod:`mcp_combiner.inflight`. Progress, logs and resource
     notifications route the same way for both; for a per-chat client, to
     *token*'s chat and its connection *target*.
     """

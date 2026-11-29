@@ -1148,7 +1148,7 @@ def build_http_transport(srv: ServerConfig) -> StreamableHttpTransport | SSETran
     if srv.transport == Transport.SSE:
         return UpstreamSSETransport(url=url, headers=headers)
     # The resumable transport builds the SDK transport itself, so a call's
-    # mid-call traffic is tagged with the call (mcp_combiner.fronts) — what
+    # mid-call traffic is tagged with the call (mcp_combiner.inflight) — what
     # makes a shared HTTP client route it exactly.
     return ResumableStreamableHttpTransport(
         url=url, headers=headers, max_sse_event_size=MAX_SSE_EVENT_BYTES
@@ -1199,7 +1199,7 @@ def _make_disconnected_client(
 
     # One shared upstream session serving all chats: resource notifications
     # broadcast (no target), and mid-call traffic routes to the chat whose call
-    # is in flight (mcp_combiner.fronts).
+    # is in flight (mcp_combiner.inflight).
     from mcp_combiner import upstream_clients
 
     return upstream_clients.build(name, transport, mode=client_mode(name), auth=auth)

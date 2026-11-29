@@ -31,7 +31,15 @@ from mcp.shared.exceptions import MCPError, UrlElicitationRequiredError
 from mcp.types import URL_ELICITATION_REQUIRED
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
-from mcp_combiner import asks, authprompt, fastvalidate, fronts, heldcalls, nvim_proxy, permissions
+from mcp_combiner import (
+    asks,
+    authprompt,
+    fastvalidate,
+    heldcalls,
+    inflight,
+    nvim_proxy,
+    permissions,
+)
 from mcp_combiner.auth import clear_oauth_cache, is_stale_client_error
 from mcp_combiner.connections import AuthenticationError
 from mcp_combiner.isolated import TOKEN_HEADER
@@ -879,18 +887,18 @@ async def _call_healing(
     dead (the server restarted outside the combiner and rejects it), drop it
     and run the call once more on a fresh session. Safe to retry: a rejected
     session never reached the tool."""
-    with fronts.in_flight(_front_of(context, server)):
+    with inflight.record(_call_of(context, server)):
         return await _call_healing_inner(context, call_next, server)
 
 
-def _front_of(context: MiddlewareContext[Any], server: str | None) -> fronts.Front | None:
+def _call_of(context: MiddlewareContext[Any], server: str | None) -> inflight.Call | None:
     """This request, as the in-flight call its upstream's traffic routes to."""
     if server is None or context.fastmcp_context is None:
         return None
     fctx = context.fastmcp_context
     from mcp_combiner.isolated import _request_group_key
 
-    return fronts.capture(
+    return inflight.capture(
         server, fctx, _chat_token(), _is_2026_request(fctx), chat=_request_group_key()
     )
 
@@ -1101,7 +1109,7 @@ async def _bridge_asks(
     fctx = context.fastmcp_context
     if server is None or fctx is None:
         return await call_next(context)
-    with fronts.in_flight(_front_of(context, server)):
+    with inflight.record(_call_of(context, server)):
         return await _bridge_asks_inner(context, call_next, server, wrap, fctx)
 
 

@@ -724,7 +724,7 @@ class TokenKeyedStatefulClient:
     ``(server, token)`` — surviving downstream session churn — and resume
     parked upstream sessions via a seeded transport. Each chat's client is a
     plain ``fastmcp.Client`` with its handlers routed to that chat
-    (mcp_combiner.fronts), pinned connected so its upstream session outlives
+    (mcp_combiner.inflight), pinned connected so its upstream session outlives
     the proxy's per-call contexts, until the registry parks or closes it.
     Tokenless chats share one persistent client (never isolated).
 
@@ -876,7 +876,7 @@ class TokenKeyedStdioClient:
     upstream client through ``REGISTRY`` by ``(server, token)`` — the same
     subprocess for the same chat, a fresh one per new chat. Each chat's
     client is a plain ``fastmcp.Client`` with its handlers routed to that
-    chat (mcp_combiner.fronts); its keep-alive ``StdioTransport`` keeps the
+    chat (mcp_combiner.inflight); its keep-alive ``StdioTransport`` keeps the
     child and its session across calls until the registry closes it. Grace
     expiry leaves the child running; ttl expiry terminates it; a token
     re-appearing inside the window reattaches to it.

@@ -1,4 +1,5 @@
-"""Which client request an upstream's mid-call traffic belongs to (spike: option B).
+"""The client calls in flight to each upstream, and which one an upstream's
+mid-call traffic belongs to (option B).
 
 An upstream on the handshake era can send requests and notifications while a
 call is in flight: an elicitation, a sampling or roots request, progress,
@@ -28,14 +29,14 @@ Two things make even a shared client exact, where the wire allows it:
 
 - **Stream tags** (streamable HTTP): a handshake upstream sends a call's
   mid-call traffic on that call's own POST response stream. Each call carries
-  a random :attr:`Front.tag`; the session stamps it on the outgoing request,
+  a random :attr:`Call.tag`; the session stamps it on the outgoing request,
   and the transport (:mod:`mcp_combiner.resume_transport`) strips it before
   posting and writes it into the ``_meta`` of every request and notification
   arriving on that call's stream. A handler reads it back with :func:`tag_of`.
   The tag is random, so an upstream can't name another chat's call.
 - **Progress** is bound per call: the SDK delivers a call's progress to the
   callback registered with that call, which the session wraps to carry the
-  call's front (:func:`bound`) — exact on every transport.
+  call (:func:`bind_progress`) — exact on every transport.
 
 Untagged traffic (stdio, the standalone GET stream) falls back to the rules
 above.
@@ -60,7 +61,7 @@ _seq = count()
 
 
 @dataclass(frozen=True)
-class Front:
+class Call:
     """One client request in flight to an upstream server."""
 
     server: str
@@ -81,26 +82,26 @@ class Front:
 #: before anything reaches the upstream or the chat).
 TAG_KEY = "dev.mcp-combiner/call"
 
-_inflight: dict[str, list[Front]] = {}
-#: The front of the call this task is making (set by :func:`in_flight`).
-_active: ContextVar[Front | None] = ContextVar("combiner_front_active", default=None)
-#: The front a per-call progress callback is running for (see :func:`bind_progress`).
-_bound: ContextVar[Front | None] = ContextVar("combiner_front_bound", default=None)
+_inflight: dict[str, list[Call]] = {}
+#: The call this task is making (set by :func:`record`).
+_active: ContextVar[Call | None] = ContextVar("combiner_call_active", default=None)
+#: The call a per-call progress callback is running for (see :func:`bind_progress`).
+_bound: ContextVar[Call | None] = ContextVar("combiner_call_bound", default=None)
 
 
-def active() -> Front | None:
-    """The front of the call being made from this context, if any."""
+def active() -> Call | None:
+    """The call being made from this context, if any."""
     return _active.get()
 
 
 def bind_progress(
-    front: Front, callback: Callable[..., Awaitable[None]]
+    call: Call, callback: Callable[..., Awaitable[None]]
 ) -> Callable[..., Awaitable[None]]:
-    """*callback* (the SDK's per-call progress callback), running with *front*
+    """*callback* (the SDK's per-call progress callback), running with *call*
     as :func:`current`'s answer."""
 
     async def bound_callback(*args: Any, **kwargs: Any) -> None:
-        token = _bound.set(front)
+        token = _bound.set(call)
         try:
             await callback(*args, **kwargs)
         finally:
@@ -128,14 +129,14 @@ def without_tag(meta: dict[str, Any] | None) -> dict[str, Any] | None:
 
 def capture(
     server: str, fctx: Any, token: str | None, era_2026: bool, chat: str | None = None
-) -> Front | None:
-    """A :class:`Front` for the request *fctx* is serving (inside the request)."""
+) -> Call | None:
+    """A :class:`Call` for the request *fctx* is serving (inside the request)."""
     try:
         rc = fctx.request_context
         # fastmcp's public ``meta`` is the request's raw ``_meta`` block.
         meta = rc.meta if rc is not None else None
         progress = meta.get("progressToken") if isinstance(meta, dict) else None
-        return Front(
+        return Call(
             server=server,
             session=fctx.session,
             request_id=fctx.request_id,
@@ -149,27 +150,27 @@ def capture(
 
 
 @contextlib.contextmanager
-def in_flight(front: Front | None) -> Iterator[None]:
-    """Record *front* as in flight for the duration of the block."""
-    if front is None:
+def record(call: Call | None) -> Iterator[None]:
+    """Record *call* as in flight for the duration of the block."""
+    if call is None:
         yield
         return
-    stack = _inflight.setdefault(front.server, [])
-    stack.append(front)
-    active_token = _active.set(front)
+    stack = _inflight.setdefault(call.server, [])
+    stack.append(call)
+    active_token = _active.set(call)
     try:
         yield
     finally:
         _active.reset(active_token)
         try:
-            stack.remove(front)
+            stack.remove(call)
         except ValueError:
             pass
         if not stack:
-            _inflight.pop(front.server, None)
+            _inflight.pop(call.server, None)
 
 
-def current(server: str, chat: str | None = None, tag: str | None = None) -> Front | None:
+def current(server: str, chat: str | None = None, tag: str | None = None) -> Call | None:
     """The request *server*'s traffic belongs to: the call bound to a progress
     callback, else the call *tag* names, else the most recent in flight (for
     *chat*'s group key when given — a per-chat client's own chat)."""
@@ -182,7 +183,7 @@ def current(server: str, chat: str | None = None, tag: str | None = None) -> Fro
             if f.tag == tag:
                 return f
         # The call has ended (or the tag isn't ours): nothing to route to.
-        logger.debug("fronts: '%s' traffic tagged for a call no longer in flight", server)
+        logger.debug("inflight: '%s' traffic tagged for a call no longer in flight", server)
         return None
     if chat is not None:
         stack = [f for f in stack if f.chat == chat]
@@ -198,7 +199,9 @@ def current(server: str, chat: str | None = None, tag: str | None = None) -> Fro
         return None
     if len(stack) > 1:
         logger.debug(
-            "fronts: %d requests in flight to '%s'; routing to the most recent", len(stack), server
+            "inflight: %d requests in flight to '%s'; routing to the most recent",
+            len(stack),
+            server,
         )
     return stack[-1] if stack else None
 

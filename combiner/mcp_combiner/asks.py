@@ -200,7 +200,7 @@ async def ask_live(
 ) -> mt.InputResponse:
     """Put one upstream input request to the handshake-era client. *fctx* is
     the request's ``Context``, or anything with its ``session`` and
-    ``request_id`` (a :class:`mcp_combiner.fronts.Front`)."""
+    ``request_id`` (a :class:`mcp_combiner.inflight.Call`)."""
     session = fctx.session
     caps = session.client_capabilities
     if isinstance(request, mt.ElicitRequest):
