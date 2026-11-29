@@ -6,6 +6,12 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.27.0-dev.2] - 2026-11-28
+
+No extension changes. The combiner now hides a server's resources and prompts,
+not only its tools, in a chat where that server is off, and serves
+`skills/list` to 2026-revision clients; see the combiner's changelog.
+
 ## [0.27.0-dev.1] - 2026-11-28
 
 ### Added

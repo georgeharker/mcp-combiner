@@ -4,6 +4,25 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.27.0-dev.2] — 2026-11-28
+
+### Added
+
+- **`skills/list` and `skills/get` for 2026-revision clients** (SEP-2640),
+  built from the calling chat's own view of the `skill://` resources, so a
+  chat lists only the skills of servers it can see. Each entry's files and
+  digests come from the skill's `_manifest`, its name and description from
+  `SKILL.md`. Works whatever revision the upstream speaks. Built on fastmcp's
+  public extension API; fastmcp's own skills extension isn't used because its
+  handlers bypass the combiner's middleware.
+
+### Fixed
+
+- **A server that's off for a chat hides its resources, resource templates
+  and prompts too**, and reading one or getting a prompt is refused with the
+  same message as its tools. Before, per-chat disables and collections that
+  are off only hid tools. `skill://` resources follow the same rule.
+
 ## [0.27.0-dev.1] — 2026-11-28
 
 ### Added
