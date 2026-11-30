@@ -4,6 +4,18 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [Unreleased]
+
+### Added
+
+- **`mcp-combiner skills list`** lists the skills the combiner serves (server,
+  name, description, number of files) and, for each target, whether the skill
+  is installed and by whom: current or out of date (installed by the
+  combiner), a server's own standalone copy, yours (no marker), or not
+  installed. `--json` for scripts.
+- **`mcp-combiner status`** names each server's skill on its line, and its
+  `--json` output gains `skills` (server → skill names).
+
 ## [0.27.0-dev.3] — 2026-11-28
 
 ### Fixed

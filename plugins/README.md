@@ -218,6 +218,9 @@ get it installed for you. At session start each plugin runs
   leave the combiner's copy alone.
 - Turn it off with `MCP_COMBINER_SKILLS_SYNC=0` (OpenCode also takes `skills: false`).
   Output goes to `$XDG_STATE_HOME/mcp-combiner/skills-sync.log`.
+- See what's served: `mcp-combiner skills list` shows each skill (server, description,
+  files) and whether it's installed in each target, and by whom; `mcp-combiner status`
+  names each server's skill.
 - Run it yourself: `mcp-combiner skills status` (what would change) or
   `mcp-combiner skills sync --target claude|agents|all`.
 

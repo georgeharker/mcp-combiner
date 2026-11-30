@@ -758,13 +758,47 @@ _STATE_GLYPH = {
 }
 
 
+async def _served_skills(args: argparse.Namespace) -> tuple[list[Any], list[str]]:
+    """The skills the combiner serves (a bare session: every enabled server)."""
+    from fastmcp import Client
+    from fastmcp.client.transports.http import StreamableHttpTransport
+
+    from mcp_combiner import skills_sync
+
+    transport = StreamableHttpTransport(
+        f"{_base_url(args)}/mcp", headers=_auth_headers(), max_sse_event_size=MAX_SSE_EVENT_BYTES
+    )
+    async with Client(transport, mode=CLIENT_CONNECT_MODE) as client:
+        return await skills_sync.describe(client)
+
+
+def _server_states(health: dict[str, Any]) -> Any:
+    from mcp_combiner import skills_sync
+
+    servers = health.get("servers", {})
+    return skills_sync.ServerStates(
+        states={n: str(s.get("state")) for n, s in servers.items()},
+        disabled={n for n, s in servers.items() if s.get("disabled")},
+        identities={
+            n: str(s["server_info_name"]) for n, s in servers.items() if s.get("server_info_name")
+        },
+    )
+
+
 async def cmd_status(args: argparse.Namespace) -> int:
     code, health = await _rest(args, "GET", "/health")
     if code != 200:
         print(f"combiner unreachable at {_base_url(args)} (HTTP {code})", file=sys.stderr)
         return 1
+    try:
+        skills, _ = await _served_skills(args)
+    except Exception:  # status still reports servers when the MCP endpoint won't answer
+        skills = []
+    by_server: dict[str, list[str]] = {}
+    for info in skills:
+        by_server.setdefault(info.server, []).append(info.name)
     if args.json:
-        _emit(args, health)
+        _emit(args, {**health, "skills": by_server})
         return 0
     servers = health.get("servers", {})
     print(f"combiner ok  ({_base_url(args)}, boot {health.get('boot_id', '?')[:8]})")
@@ -777,7 +811,8 @@ async def cmd_status(args: argparse.Namespace) -> int:
         state = info.get("state", "?")
         glyph = _STATE_GLYPH.get(state, "?")
         transport = info.get("transport", "?")
-        print(f"  {glyph} {name:<{width}}  {state:<12} {transport}")
+        skill = f"  skill: {', '.join(by_server[name])}" if name in by_server else ""
+        print(f"  {glyph} {name:<{width}}  {state:<12} {transport:<6}{skill}")
     pending = health.get("pending_oauth") or []
     if pending:
         print(f"  pending oauth: {', '.join(pending)}")
@@ -888,15 +923,36 @@ async def cmd_skills(args: argparse.Namespace) -> int:
     if code != 200 or not isinstance(health, dict):
         print(f"skills: the combiner isn't reachable at {_base_url(args)}", file=sys.stderr)
         return 1
-    servers = skills_sync.ServerStates(
-        states={n: str(s.get("state")) for n, s in health.get("servers", {}).items()},
-        disabled={n for n, s in health.get("servers", {}).items() if s.get("disabled")},
-        identities={
-            n: str(s["server_info_name"])
-            for n, s in health.get("servers", {}).items()
-            if s.get("server_info_name")
-        },
-    )
+    servers = _server_states(health)
+
+    if args.skills_op == "list":
+        infos, warnings = await _served_skills(args)
+        rows = [
+            {
+                "server": i.server,
+                "skill": i.name,
+                "description": i.description,
+                "files": i.files,
+                "installed": {t: skills_sync.install_state(r, i, servers) for t, r in roots},
+            }
+            for i in infos
+        ]
+        if args.json:
+            _emit(args, {"skills": rows, "warnings": warnings})
+            return 0
+        for w in warnings:
+            print(f"warning: {w}", file=sys.stderr)
+        if not rows:
+            print("no skills served (no enabled server publishes one)")
+            return 0
+        for r in rows:
+            print(f"{r['skill']}  [{r['server']}]  {r['files']} file(s)")
+            desc = " ".join(str(r["description"]).split())
+            if desc:
+                print(f"    {desc[:200]}{'…' if len(desc) > 200 else ''}")
+            print("    " + "   ".join(f"{t}: {state}" for t, state in r["installed"].items()))
+        return 0
+
     transport = StreamableHttpTransport(
         f"{_base_url(args)}/mcp", headers=_auth_headers(), max_sse_event_size=MAX_SSE_EVENT_BYTES
     )
@@ -1183,7 +1239,12 @@ def add_ctl_parsers(subparsers: "argparse._SubParsersAction[argparse.ArgumentPar
         "skills",
         help="Install the enabled servers' skills into Claude Code / Agent Skills directories",
     )
-    p.add_argument("skills_op", choices=["sync", "status"], help="sync installs; status reports")
+    p.add_argument(
+        "skills_op",
+        choices=["list", "sync", "status"],
+        help="list: the skills served and where they're installed; "
+        "sync: install/update/remove; status: what sync would change",
+    )
     p.add_argument(
         "--target",
         choices=["claude", "agents", "all"],

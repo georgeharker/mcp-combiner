@@ -187,6 +187,74 @@ async def fetch(client: Any) -> tuple[list[FetchedSkill], list[str]]:
     return skills, warnings
 
 
+# ── describe (list) ───────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class SkillInfo:
+    """What the combiner serves for one skill, without its files' contents."""
+
+    server: str
+    name: str
+    description: str
+    files: int
+    digest: str  # of the served _manifest, as in .installed-by
+
+
+def _description(skill_md: str) -> str:
+    """The ``description`` in a SKILL.md's frontmatter ("" if absent)."""
+    try:
+        from fastmcp.skills import Skill
+
+        return str(Skill.from_files({"SKILL.md": skill_md}).frontmatter.description)
+    except Exception:
+        return ""
+
+
+async def describe(client: Any) -> tuple[list[SkillInfo], list[str]]:
+    """Every skill the combiner serves to *client*: its name, description,
+    file count and manifest digest (reads SKILL.md and _manifest only); plus
+    warnings for skills that couldn't be read."""
+    uris = [str(r.uri) for r in await client.list_resources()]
+    infos: list[SkillInfo] = []
+    warnings: list[str] = []
+    for server, name in skill_roots(uris):
+        base = f"{SKILL_SCHEME}{server}/{name}"
+        try:
+            manifest_text = _content_bytes(
+                (await client.read_resource(f"{base}/_manifest"))[0]
+            ).decode("utf-8")
+            skill_md = _content_bytes((await client.read_resource(f"{base}/SKILL.md"))[0]).decode(
+                "utf-8"
+            )
+            files = len(json.loads(manifest_text).get("files", []))
+        except Exception as exc:
+            warnings.append(f"{server}/{name}: could not be read ({exc})")
+            continue
+        infos.append(SkillInfo(server, name, _description(skill_md), files, digest(manifest_text)))
+    return infos, warnings
+
+
+def install_state(root: Path, info: SkillInfo, servers: ServerStates | None = None) -> str:
+    """How *info*'s skill is installed under *root*: "not installed",
+    "current", "out of date" (ours), "standalone (svg-mcp)", "yours" (no
+    marker), or "other (<source>)"."""
+    d = root / info.name
+    if not d.exists():
+        return "not installed"
+    marker = read_marker(d)
+    if marker is None:
+        return "yours"
+    owner, source = marker.get("owner"), marker.get("source")
+    sources = servers.sources(info.server) if servers is not None else {info.server}
+    if owner == OWNER and source == info.server:
+        return "current" if marker.get("digest") == info.digest else "out of date"
+    if owner == STANDALONE and source in sources:
+        current = " current" if marker.get("digest") == info.digest else " out of date"
+        return f"standalone{current}"
+    return f"other ({owner}/{source})"
+
+
 # ── plan ──────────────────────────────────────────────────────────────────
 
 

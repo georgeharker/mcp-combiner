@@ -402,3 +402,48 @@ async def test_a_collection_that_is_off_hides_prompts_and_resources(
         await c.call_tool("combiner__session_enable_collection", {"collection": "extra"})
         assert "mockup_pick_color" in [p.name for p in await c.list_prompts()]
         assert await _text(c, "skill://mockup/demo-skill/SKILL.md") == SKILL_MD
+
+
+async def _ctl(combiner: Any, *args: str) -> str:
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "mcp_combiner",
+        *args,
+        "--url",
+        combiner.base_url,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    assert proc.returncode == 0, err.decode()
+    return out.decode()
+
+
+async def test_skills_list_and_status_show_the_served_skills(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    write_skill(tmp_path / "skills")
+    combiner = await start(procs, tmp_path, {"mockup": tmp_path / "skills", "plain": None})
+    dest = tmp_path / "dest"
+
+    listed = json.loads(await _ctl(combiner, "skills", "list", "--dir", str(dest), "--json"))
+    assert [(r["server"], r["skill"], r["files"]) for r in listed["skills"]] == [
+        ("mockup", "demo-skill", 3)
+    ]
+    assert listed["skills"][0]["description"] == "How to use the mock server well."
+    assert listed["skills"][0]["installed"] == {"dir": "not installed"}
+
+    await _sync(combiner, "sync", "--dir", str(dest))
+    text = await _ctl(combiner, "skills", "list", "--dir", str(dest))
+    assert "demo-skill  [mockup]  3 file(s)" in text
+    assert "How to use the mock server well." in text
+    assert "dir: current" in text
+
+    status = json.loads(await _ctl(combiner, "status", "--json"))
+    assert status["skills"] == {"mockup": ["demo-skill"]}
+    plain = await _ctl(combiner, "status")
+    assert "skill: demo-skill" in plain
+    assert "plain" in plain and "skill:" not in next(
+        line for line in plain.splitlines() if " plain " in line
+    )
