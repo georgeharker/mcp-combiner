@@ -130,10 +130,19 @@ const PLUGIN_VERSION: string | undefined = (() => {
     }
 })()
 
-/** Resolve how to invoke the combiner, mirroring the sibling plugins' priority:
- *  explicit env command → `mcp-combiner` on PATH (only when new enough) →
- *  `uv run --project <checkout> python -m mcp_combiner` → a pinned release via uvx. The
- *  uvx tail is what makes a bare install work with nothing installed by hand. */
+/** The lowest version accepted from PATH: this extension's pinned version (its
+ *  dotted-numeric prefix, so 0.27.0-dev.7 counts as 0.27.0; no pin accepts any), and
+ *  never below the floor. Shared rule with svg-mcp's and cribsheet's plugins. */
+function pathMinVersion(): [number, number, number] {
+    const pin = PLUGIN_VERSION ? parseVersion(PLUGIN_VERSION) : undefined
+    return pin && gte(pin, MIN_COMBINER_VERSION) ? pin : MIN_COMBINER_VERSION
+}
+
+/** Resolve how to invoke the combiner (the rule shared with svg-mcp's and cribsheet's
+ *  plugins): an explicit override first ($PI_MCP_COMBINER_COMMAND, then a dev checkout)
+ *  → `mcp-combiner` on PATH ONLY if it is at least the pinned version → the pinned
+ *  release via uvx (then latest, if the pin can't be fetched). The uvx tail is what
+ *  makes a bare install work with nothing installed by hand. */
 function resolveCombiner(log: LogFn): Command | undefined {
     const extra = splitArgs(env("PI_MCP_COMBINER_ARGS"))
 
@@ -142,23 +151,23 @@ function resolveCombiner(log: LogFn): Command | undefined {
         return { cmd: command, args: [], extra }
     }
 
+    const checkout = env("PI_MCP_COMBINER_CHECKOUT")
+    if (checkout && existsSync(checkout) && probe({ cmd: "uv", args: [] }).present) {
+        return { cmd: "uv", args: ["run", "--project", checkout, "python", "-m", "mcp_combiner"], extra }
+    }
+
     const onPath: Command = { cmd: "mcp-combiner", args: [] }
     const pathProbe = probe(onPath)
     if (pathProbe.present) {
-        if (pathProbe.version && gte(pathProbe.version, MIN_COMBINER_VERSION)) {
+        if (pathProbe.version && gte(pathProbe.version, pathMinVersion())) {
             return { ...onPath, extra, version: pathProbe.version }
         }
         log(
             "warn",
             `mcp-combiner on PATH reports ${pathProbe.version?.join(".") ?? "a pre-0.8.0 version"}, older than ` +
-                `${MIN_COMBINER_VERSION.join(".")} — ignoring it and fetching a pinned release instead. ` +
+                `${pathMinVersion().join(".")} (this extension's pinned version) — ignoring it and fetching the pinned release instead. ` +
                 "Upgrade with: uv tool install --upgrade mcp-combiner",
         )
-    }
-
-    const checkout = env("PI_MCP_COMBINER_CHECKOUT")
-    if (checkout && existsSync(checkout) && probe({ cmd: "uv", args: [] }).present) {
-        return { cmd: "uv", args: ["run", "--project", checkout, "python", "-m", "mcp_combiner"], extra }
     }
 
     // Out-of-the-box path: no install required, fetch from PyPI. Pinned to this

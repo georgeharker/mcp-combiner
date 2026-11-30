@@ -195,8 +195,10 @@ _sync_skills_bg() { # _sync_skills_bg <base-url> <combiner command...>
 # port var, so this cannot change its behaviour. stop.sh MUST mirror this condition
 # — if we launch and it defers, the detach never happens and the refcount leaks.
 if [[ -n "${MCP_COMPANION_COMBINER_URL:-}" && -z "${CLAUDE_MCP_COMBINER_PORT:-}" ]]; then
-  # The host owns the combiner; still sync its skills, with a combiner on PATH if any.
-  if command -v mcp-combiner >/dev/null 2>&1; then
+  # The host owns the combiner; still sync its skills, with a combiner on PATH if
+  # it is new enough (the same rule as launching: at least the pinned version).
+  if command -v mcp-combiner >/dev/null 2>&1 &&
+    version_ge "$(combiner_version_of mcp-combiner)" "$(path_min_version)"; then
     _host_base="${MCP_COMPANION_COMBINER_URL%/}"
     _sync_skills_bg "${_host_base%/mcp}" mcp-combiner
   fi
@@ -253,6 +255,18 @@ plugin_version() {
 # fetched with uvx. That last tail is what makes a bare plugin install work out of the
 # box — nothing to install by hand, and a pinned version rather than whatever happens
 # to be lying around. If none work, log and bail.
+# The lowest version accepted from PATH: this plugin's pinned version (its manifest
+# version; empty pin accepts any), and never below the floor.
+path_min_version() {
+  local pin
+  pin="$(plugin_version 2>/dev/null || true)"
+  if [[ -n "$pin" ]] && version_ge "$pin" "$MIN_COMBINER_VERSION"; then
+    printf '%s' "${pin%%[!0-9.]*}"
+  else
+    printf '%s' "$MIN_COMBINER_VERSION"
+  fi
+}
+
 resolve_combiner_command() {
   if [[ -n "${CLAUDE_MCP_COMBINER_COMMAND:-}" ]]; then
     combiner_cmd=("${CLAUDE_MCP_COMBINER_COMMAND}")
@@ -264,18 +278,28 @@ resolve_combiner_command() {
     return 0
   fi
 
-  # A PATH install wins outright when it is new enough: it is the user's explicit choice
-  # and costs no fetch. Too old and we fall through rather than limp — the uvx tail below
-  # will get a known-good release, so staleness self-heals instead of lingering forever.
+  # A dev checkout is an explicit override too, so it comes before PATH: only when
+  # CLAUDE_MCP_COMBINER_CHECKOUT is set to a combiner checkout (no hardcoded default).
+  local checkout="${CLAUDE_MCP_COMBINER_CHECKOUT:-}"
+  if [[ -n "$checkout" && -d "$checkout" ]] && command -v uv >/dev/null 2>&1; then
+    combiner_cmd=(uv run --project "$checkout" python -m mcp_combiner)
+    return 0
+  fi
+
+  # A PATH install is used only when it is at least this plugin's pinned version (its
+  # dotted-numeric prefix: 0.27.0-dev.7 counts as 0.27.0), and never below the floor.
+  # Older and we fall through to the pinned release via uvx, so a stale install can't
+  # silently run an older combiner than the plugin was released with.
   if command -v mcp-combiner >/dev/null 2>&1; then
-    local path_version
+    local path_version want_path
     path_version="$(combiner_version_of mcp-combiner)"
-    if [[ -n "$path_version" ]] && version_ge "$path_version" "$MIN_COMBINER_VERSION"; then
+    want_path="$(path_min_version)"
+    if [[ -n "$path_version" ]] && version_ge "$path_version" "$want_path"; then
       combiner_cmd=("mcp-combiner")
       resolved_version="$path_version"
       return 0
     fi
-    warn "mcp-combiner: the 'mcp-combiner' on PATH reports ${path_version:-a pre-0.8.0 version}, older than the ${MIN_COMBINER_VERSION} this plugin needs — ignoring it and fetching a pinned release instead. Upgrade it with: uv tool install --upgrade mcp-combiner"
+    warn "mcp-combiner: the 'mcp-combiner' on PATH reports ${path_version:-a pre-0.8.0 version}, older than the ${want_path} this plugin is pinned to — ignoring it and fetching a pinned release instead. Upgrade it with: uv tool install --upgrade mcp-combiner"
   fi
 
   # The legacy `mcp-bridge` name (renamed to `mcp-combiner`) is no longer resolved. It
@@ -283,16 +307,6 @@ resolve_combiner_command() {
   # so honouring it would have meant preferring the stalest possible binary over the
   # pinned release below. Anyone still on it lands in the uvx path and gets a current
   # combiner; the leftover command can be removed with `uv tool uninstall mcp-bridge`.
-
-  # Optional uv-run fallback — only when CLAUDE_MCP_COMBINER_CHECKOUT is explicitly
-  # set to a combiner checkout. No hardcoded path default: prefer a real install
-  # (`uv tool install <…>/combiner`, or a shared venv with its bin/ on PATH) so the
-  # `mcp-combiner` lookup above resolves.
-  local checkout="${CLAUDE_MCP_COMBINER_CHECKOUT:-}"
-  if [[ -n "$checkout" && -d "$checkout" ]] && command -v uv >/dev/null 2>&1; then
-    combiner_cmd=(uv run --project "$checkout" python -m mcp_combiner)
-    return 0
-  fi
 
   # Out-of-the-box path: no install required, fetch from PyPI. Pinned to this plugin's
   # own version so the pair moves in lockstep; if that exact release is missing (a failed

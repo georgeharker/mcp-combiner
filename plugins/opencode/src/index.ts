@@ -178,7 +178,12 @@ function syncSkillsInBackground(
     } catch {
         return
     }
-    const cmd = command ?? (probe({ cmd: "mcp-combiner", args: [] }, env).present ? { cmd: "mcp-combiner", args: [] } : undefined)
+    // With no resolved command, an `mcp-combiner` on PATH only if it's at least the
+    // pinned version (the launch rule); a too-old one is skipped, not used.
+    const onPath = probe({ cmd: "mcp-combiner", args: [] }, env)
+    const cmd =
+        command ??
+        (onPath.version && gte(onPath.version, pathMinVersion()) ? { cmd: "mcp-combiner", args: [] } : undefined)
     if (!cmd) return
     const logDir = join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "mcp-combiner")
     void (async () => {
@@ -291,6 +296,13 @@ const PLUGIN_VERSION: string | undefined = (() => {
  *  The uvx tail is what makes a bare plugin install work with nothing installed by hand.
  *  Unlike the Claude plugin there is no legacy `mcp-bridge` branch — this package post-dates
  *  the rename, so nobody can be upgrading into it from that name. */
+/** The lowest version accepted from PATH: this plugin's pinned version (dotted-numeric
+ *  prefix; no pin accepts any), never below the floor. */
+function pathMinVersion(): [number, number, number] {
+    const pin = PLUGIN_VERSION ? parseVersion(PLUGIN_VERSION) : undefined
+    return pin && gte(pin, MIN_COMBINER_VERSION) ? pin : MIN_COMBINER_VERSION
+}
+
 function resolveCombiner(opts: Options, env: NodeJS.ProcessEnv, log?: LogFn, toast?: ToastFn): Command | undefined {
     const extra = opts.args ?? []
     if (opts.command) return { cmd: opts.command, args: [], extra }
@@ -303,13 +315,22 @@ function resolveCombiner(opts: Options, env: NodeJS.ProcessEnv, log?: LogFn, toa
         }
     }
 
-    // A PATH install wins outright when it is new enough: explicit user choice, no fetch.
-    // Too old and we fall through rather than limp — the uvx tail gets a known-good
-    // release, so staleness self-heals instead of lingering forever.
+    const checkout = opts.checkout ?? env.OPENCODE_MCP_COMBINER_CHECKOUT
+    if (checkout && existsSync(checkout) && probe({ cmd: "uv", args: [] }, env).present) {
+        return {
+            cmd: "uv",
+            args: ["run", "--project", checkout, "python", "-m", "mcp_combiner"],
+            extra,
+        }
+    }
+
+    // A PATH install is used only when it is at least this plugin's pinned version
+    // (pathMinVersion), never below the floor; older falls through to the pinned
+    // uvx release. The rule is shared with svg-mcp's and cribsheet's plugins.
     const onPathCandidate: Command = { cmd: "mcp-combiner", args: [] }
     const pathProbe = probe(onPathCandidate, env)
     if (pathProbe.present) {
-        if (pathProbe.version && gte(pathProbe.version, MIN_COMBINER_VERSION)) {
+        if (pathProbe.version && gte(pathProbe.version, pathMinVersion())) {
             return { ...onPathCandidate, extra, version: pathProbe.version }
         }
         // Toast as well as log: this one is actionable — the user installed an
@@ -318,19 +339,10 @@ function resolveCombiner(opts: Options, env: NodeJS.ProcessEnv, log?: LogFn, toa
         // meanwhile, so this is a nudge rather than an error.
         const stale =
             `mcp-combiner on PATH reports ${pathProbe.version?.join(".") ?? "a pre-0.8.0 version"}, ` +
-            `older than ${MIN_COMBINER_VERSION.join(".")} — ignoring it and fetching a pinned ` +
+            `older than ${pathMinVersion().join(".")} (this plugin's pinned version) — ignoring it and fetching the pinned ` +
             "release instead. Upgrade with: uv tool install --upgrade mcp-combiner"
         log?.("warn", stale)
         toast?.("warning", stale)
-    }
-
-    const checkout = opts.checkout ?? env.OPENCODE_MCP_COMBINER_CHECKOUT
-    if (checkout && existsSync(checkout) && probe({ cmd: "uv", args: [] }, env).present) {
-        return {
-            cmd: "uv",
-            args: ["run", "--project", checkout, "python", "-m", "mcp_combiner"],
-            extra,
-        }
     }
 
     // Out-of-the-box path: no install required, fetch from PyPI. Pinned to this plugin's
@@ -481,14 +493,34 @@ function scheduleProcessHealthCheck(
 }
 
 /** OpenCode-level: confirm OpenCode actually connected to the combiner MCP server. */
-function scheduleMcpHealthCheck(client: OcClient, mcpName: string, log: LogFn, toast: ToastFn, delayMs: number) {
+/** Re-check every MCP_HEALTH_RETRY_MS, up to MCP_HEALTH_GIVE_UP_MS in all, while the
+ *  server is absent, pending or failed, and report only then: a cold start (uvx
+ *  fetching the combiner, or the combiner starting its servers) takes longer than one
+ *  check at 5 s. Shared with svg-mcp's and cribsheet's plugins. */
+const MCP_HEALTH_GIVE_UP_MS = 30_000
+const MCP_HEALTH_RETRY_MS = 5_000
+
+function scheduleMcpHealthCheck(
+    client: OcClient,
+    mcpName: string,
+    log: LogFn,
+    toast: ToastFn,
+    delayMs: number,
+    waitedMs = 0,
+) {
     setTimeout(() => {
+        const waited = waitedMs + delayMs
+        const retry = () => {
+            if (waited >= MCP_HEALTH_GIVE_UP_MS) return false
+            scheduleMcpHealthCheck(client, mcpName, log, toast, MCP_HEALTH_RETRY_MS, waited)
+            return true
+        }
         client.mcp
             .status()
             .then((res) => {
                 const st = res.data?.[mcpName]
                 if (!st) {
-                    log("warn", `${mcpName}: not present in OpenCode mcp status yet`)
+                    if (!retry()) log("warn", `${mcpName}: not present in OpenCode mcp status yet`)
                     return
                 }
                 switch (st.status) {
@@ -497,14 +529,15 @@ function scheduleMcpHealthCheck(client: OcClient, mcpName: string, log: LogFn, t
                         toast("success", `${mcpName}: connected`)
                         break
                     case "failed":
-                        toast("error", `${mcpName}: failed — ${st.error ?? "unknown error"}`)
+                        // Possibly still starting (a cold uvx fetch): re-check before reporting.
+                        if (!retry()) toast("error", `${mcpName}: failed — ${st.error ?? "unknown error"}`)
                         break
                     case "needs_auth":
                     case "needs_client_registration":
                         toast("warning", `${mcpName}: ${st.status}`)
                         break
                     default:
-                        log("info", `${mcpName}: status ${st.status}`)
+                        if (!retry()) log("info", `${mcpName}: status ${st.status}`)
                 }
             })
             .catch((err: unknown) => {

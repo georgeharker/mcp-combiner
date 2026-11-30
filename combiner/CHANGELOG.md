@@ -16,6 +16,20 @@ tagged `vX.Y.Z`.
   `systemMessage` ("session-start aborted (exit N)"). Same fix as svg-mcp's
   and cribsheet's hooks.
 
+### Changed (plugins)
+
+- **All three plugins find the combiner the same way as svg-mcp's and
+  cribsheet's**: an explicit override first (a configured command, then a
+  dev checkout), then `mcp-combiner` on PATH only if its version is at least
+  the plugin's pinned version (the dotted-numeric prefix, so
+  `0.27.0-dev.7` counts as `0.27.0`; never below the 0.8.0 floor), then the
+  pinned release via uvx. Before, any PATH install from 0.8.0 up won, and a
+  dev checkout only came after PATH. The background `skills sync` follows the
+  same rule: a too-old `mcp-combiner` on PATH is skipped.
+- **OpenCode re-checks the combiner's MCP status** every 5 s for up to 30 s
+  while it's absent, pending or failed, and reports only then. A single check
+  at 5 s reported a cold start (uvx fetching the combiner) as failed.
+
 ## [0.27.0-dev.6] — 2026-11-29
 
 ### Added
