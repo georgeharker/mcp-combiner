@@ -1247,10 +1247,12 @@ def add_ctl_parsers(subparsers: "argparse._SubParsersAction[argparse.ArgumentPar
     )
     p.add_argument(
         "--target",
-        choices=["claude", "agents", "all"],
+        choices=["claude", "opencode", "agents", "all"],
         default="all",
         help="claude: $CLAUDE_CONFIG_DIR/skills or ~/.claude/skills; "
-        "agents: ~/.agents/skills (Pi, OpenCode); all (default)",
+        "opencode: $XDG_CONFIG_HOME/opencode/skills or ~/.config/opencode/skills; "
+        "agents: ~/.agents/skills (read by Pi and OpenCode; Pi loads the combiner's "
+        "skills live, so a copy here shadows them); all (default): claude + opencode",
     )
     p.add_argument("--dir", default=None, help="Sync into this directory instead of a target")
     p.add_argument("--dry-run", dest="dry_run", action="store_true", help="Report, change nothing")

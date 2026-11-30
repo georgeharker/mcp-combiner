@@ -39,7 +39,8 @@ import type {
     SessionStartEvent,
     CommandSpec,
 } from "./pi.js"
-import { CombinerProcess, DEFAULT_PORT, env, syncSkillsInBackground, type LogFn } from "./combiner-process.js"
+import { CombinerProcess, DEFAULT_PORT, env, type LogFn } from "./combiner-process.js"
+import { clearStaleInstalls, CombinerSkills, expandSkill, piLoadsMcpSkills } from "./native/skills.js"
 import { NativeCombinerConnection, activateNativeMode, waitForRegistration } from "./native/index.js"
 // ── TOOL SURFACE ───────────────────────────────────────────────────────────────
 // The mcp router (search/describe/call on the owned connection) + the native
@@ -165,6 +166,8 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
     // Stops CombinerProcess.watch at session_shutdown / reload teardown.
     let stopCombinerWatch: (() => void) | undefined
     let nativeSurface: ReturnType<typeof activateNativeMode> | undefined
+    // Batched skills (native/skills.ts); set up with the connection below.
+    let skills: CombinerSkills | undefined
     // Set once the footer exists (the `if (connection)` block below); the native
     // surface, created first, reports registration progress through it.
     let onToolProgress: ((done: number, total: number) => void) | undefined
@@ -299,6 +302,34 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 () => undefined,
             )
         }
+        // Skills of the servers this chat sees, loaded as servers arrive (with the
+        // same re-syncs as tools), listed to the model each turn, and invocable as
+        // /skill:<name> (native/skills.ts).
+        skills = new CombinerSkills({
+            source: conn,
+            log: clientLog,
+            registerCommand: (command, skillName) =>
+                pi.registerCommand(command, {
+                    description: `Skill from the combiner: ${skillName}`,
+                    handler: (args, ctx) => {
+                        const skill = skills?.get(skillName)
+                        if (!skill) {
+                            ctx.ui?.notify?.(
+                                `skill "${skillName}" isn't served to this chat any more (its server is off or gone)`,
+                                "warn",
+                            )
+                            return
+                        }
+                        pi.sendUserMessage(expandSkill(skill, args))
+                    },
+                }),
+        })
+        // Copies earlier releases installed into ~/.agents/skills would shadow the
+        // live ones in later sessions: remove them (combiner-marked only), once.
+        if (!piLoadsMcpSkills()) {
+            const removed = clearStaleInstalls()
+            if (removed.length) clientLog("info", `skills: removed old installed copies from ~/.agents/skills: ${removed.join(", ")}`)
+        }
         const resyncAll = () => {
             // Prompts + footer re-sync on: list_changed notifications, reconnect
             // catch-up (fired by the connection itself), AND session_start — a
@@ -306,8 +337,13 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
             // without this the surfaces would only ever update on notifications.
             nativeSurface?.run()
             syncPrompts()
+            void skills?.refresh().catch(() => undefined)
             refreshFooter()
         }
+        // Registered before the directive handler below, so a prompt it (or another
+        // extension) builds already includes the skills; an earlier extension that
+        // forced the prompt gets the skills appended instead (CombinerSkills.apply).
+        pi.on("before_agent_start", (event) => skills?.apply(event))
         conn.setHooks({
             onToolsChanged: resyncAll,
             onStateChange: (state) => {
@@ -345,8 +381,6 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 })
                 conn.rebind(connInputsFor(sessionCfg))
                 conn.setToken(sessionToken(event, ctx))
-                // Skills of the combiner's enabled servers into ~/.agents/skills (once per process).
-                syncSkillsInBackground(sessionCfg.baseUrl, clientLog)
                 // The native per-tool/resource registration runs HERE — post-setToken,
                 // the first moment the grouping token exists (a factory-time run
                 // would fail with "no grouping token set"). Subsequent re-syncs ride
@@ -479,6 +513,14 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
     // ── instructions: appended every turn (analogue of the sibling plugins) ──
     pi.on("before_agent_start", (event) => {
         if (!wantInstructions || !COMBINER_DIRECTIVE) return
+        // A named prompt section where Pi supports it: it doesn't freeze the prompt
+        // (a returned systemPrompt becomes a fixed forced text, dropping changes
+        // later handlers make, such as batched skills) and Pi diffs it per turn.
+        const opts = event.systemPromptOptions
+        if (opts && opts.forceSystemPrompt === undefined) {
+            opts.sections = { ...(opts.sections ?? {}), "mcp-combiner": COMBINER_DIRECTIVE }
+            return
+        }
         // Do not stack duplicates across turns: the chained prompt carries forward.
         if (DIRECTIVE_MARKER && event.systemPrompt.includes(DIRECTIVE_MARKER)) return
         return { systemPrompt: `${event.systemPrompt}\n\n${COMBINER_DIRECTIVE}` }
@@ -492,7 +534,7 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
     // combiner entry — legacy pairing with pi-mcp-adapter, now also read by our ladder).
     const combinerCommandSpec: CommandSpec = {
         description:
-            "mcp-combiner — verbs: status, connect, enable <srv>, disable <srv>, restart-server <srv>, collections, collection on|off|reset <name>, system-prompt, install-config [path]",
+            "mcp-combiner — verbs: status, connect, enable <srv>, disable <srv>, restart-server <srv>, collections, collection on|off|reset <name>, skills, system-prompt, install-config [path]",
         getArgumentCompletions: (prefix) => completeVerbs(prefix),
         handler: (args, ctx) => {
             const [verb, ...rest] = args.trim().split(/\s+/)
@@ -531,6 +573,10 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                     },
                     ctxUi,
                 ).catch((e) => process.stderr.write(`mcp-combiner: panel failed (${e instanceof Error ? e.message : String(e)})\n`))
+                return
+            }
+            if (v === "skills") {
+                ctx.ui?.notify?.(skillsStatusText(skills), "info")
                 return
             }
             if (v === "" || v === "status") {
@@ -803,9 +849,26 @@ const COMMAND_VERBS = [
     "restart-server",
     "collections",
     "collection",
+    "skills",
     "system-prompt",
     "install-config",
 ]
+/** /mcp-combiner skills: the combiner's skills as this chat sees them. */
+function skillsStatusText(skills: CombinerSkills | undefined): string {
+    if (piLoadsMcpSkills()) return "skills: Pi loads MCP skills itself; the combiner plugin stands down"
+    if (!skills) return "skills: client half off — no combiner connection"
+    const st = skills.status()
+    const lines = [`combiner skills for this chat (cache ${skills.cacheRoot}):`]
+    if (st.ready.length === 0 && st.onDisk.length === 0 && Object.keys(st.failed).length === 0)
+        lines.push("  none served yet (no visible server publishes one, or servers are still arriving)")
+    for (const s of st.ready) {
+        const where = st.onDisk.includes(s.name) ? "  [Pi's copy from disk is used]" : `  /skill:${s.name}`
+        lines.push(`  ${s.name}  [${s.server}]${where}`)
+    }
+    for (const [key, why] of Object.entries(st.failed)) lines.push(`  ✗ ${key}: ${why}`)
+    return lines.join("\n")
+}
+
 function completeVerbs(prefix: string): AutocompleteItem[] | null {
     const p = prefix.trim()
     const matches = COMMAND_VERBS.filter((v) => v.startsWith(p))

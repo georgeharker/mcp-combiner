@@ -66,8 +66,8 @@ type Options = {
     logLevel?: string
 
     // ── Combiner invocation ───────────────────────────────────────
-    /** Install the enabled servers' skills into ~/.agents/skills at startup
-     *  (`mcp-combiner skills sync --target agents`). Default `true`. */
+    /** Install the enabled servers' skills into ~/.config/opencode/skills at startup
+     *  (`mcp-combiner skills sync --target opencode`). Default `true`. */
     skills?: boolean
     /** Override the combiner command (else auto-resolved, see resolveCombiner). */
     command?: string
@@ -156,8 +156,10 @@ function resolveBinary(
 
 // ── skills sync ────────────────────────────────────────────────────
 
-/** Install the enabled servers' skills into ~/.agents/skills (which OpenCode reads):
- *  `<combiner> skills sync --target agents` (docs/designs/skills-distribution.md).
+/** Install the enabled servers' skills into OpenCode's own skills dir
+ *  (~/.config/opencode/skills): `<combiner> skills sync --target opencode`
+ *  (docs/designs/skills-distribution.md). Not ~/.agents/skills: Pi reads that too,
+ *  and Pi loads the combiner's skills live, so a copy there would shadow them.
  *  Detached and best-effort: waits for the combiner's /health, never blocks startup,
  *  logs to $XDG_STATE_HOME/mcp-combiner/skills-sync.log. Off with `skills: false` or
  *  MCP_COMBINER_SKILLS_SYNC=0. With no resolved command, `mcp-combiner` on PATH is used
@@ -192,7 +194,7 @@ function syncSkillsInBackground(
         try {
             mkdirSync(logDir, { recursive: true })
             const out = openSync(join(logDir, "skills-sync.log"), "a")
-            const child = spawn(cmd.cmd, [...cmd.args, "skills", "sync", "--target", "agents", "--url", base], {
+            const child = spawn(cmd.cmd, [...cmd.args, "skills", "sync", "--target", "opencode", "--url", base], {
                 detached: true,
                 stdio: ["ignore", out, out],
                 env,

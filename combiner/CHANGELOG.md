@@ -4,7 +4,7 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
-## [Unreleased]
+## [0.27.0-dev.4] — 2026-11-29
 
 ### Added
 
@@ -15,6 +15,16 @@ tagged `vX.Y.Z`.
   installed. `--json` for scripts.
 - **`mcp-combiner status`** names each server's skill on its line, and its
   `--json` output gains `skills` (server → skill names).
+- **`skills sync --target opencode`**: OpenCode's own skills directory
+  (`$XDG_CONFIG_HOME/opencode/skills`, else `~/.config/opencode/skills`).
+
+### Changed
+
+- **`skills sync --target all` is now `claude` + `opencode`.** `agents`
+  (`~/.agents/skills`) is no longer in it, and the OpenCode plugin syncs to
+  `opencode` instead: Pi reads `~/.agents/skills` too, and now loads the
+  combiner's skills live, so a copy there would shadow them. `--target agents`
+  still works when asked for.
 
 ## [0.27.0-dev.3] — 2026-11-28
 

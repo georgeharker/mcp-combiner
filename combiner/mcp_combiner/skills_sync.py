@@ -42,8 +42,11 @@ SKILL_SCHEME = "skill://"
 #: Agent Skills names: lowercase letters, digits, single hyphens (also a safe dir name).
 _NAME = re.compile(r"^(?!-)(?!.*--)[a-z0-9-]{1,64}(?<!-)$")
 
-TargetName = Literal["claude", "agents"]
-TARGETS: tuple[TargetName, ...] = ("claude", "agents")
+TargetName = Literal["claude", "opencode", "agents"]
+#: What "--target all" covers. "agents" (~/.agents/skills, read by Pi AND
+#: OpenCode) stays available on request but isn't in "all": Pi loads the
+#: combiner's skills live, and a copy there would shadow them.
+TARGETS: tuple[TargetName, ...] = ("claude", "opencode")
 
 
 def target_dir(target: TargetName) -> Path:
@@ -51,6 +54,11 @@ def target_dir(target: TargetName) -> Path:
     if target == "claude":
         base = os.environ.get("CLAUDE_CONFIG_DIR")
         return (Path(base).expanduser() if base else Path.home() / ".claude") / "skills"
+    if target == "opencode":
+        base = os.environ.get("XDG_CONFIG_HOME")
+        return (
+            (Path(base).expanduser() if base else Path.home() / ".config") / "opencode" / "skills"
+        )
     return Path.home() / ".agents" / "skills"
 
 

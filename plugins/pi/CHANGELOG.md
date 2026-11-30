@@ -6,6 +6,41 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.27.0-dev.4] - 2026-11-29
+
+### Changed
+
+- **The combiner's skills load into Pi live, in batches, as their servers come
+  up**, instead of being installed into `~/.agents/skills` at session start.
+  The extension reads the skills this chat can see from the combiner, checks
+  each file against the skill's manifest, and caches them under
+  `$XDG_CACHE_HOME/mcp-combiner/pi-skills`. Before every turn it adds the
+  ready ones to the model's skill list, so a skill is usable from the first
+  turn after its server is up, with no restart or `/reload`. Skills of servers
+  that are off for the chat aren't listed. A skill Pi already loaded from disk
+  under the same name is left to that copy, unless the combiner installed it.
+- **Copies of the combiner's skills that earlier releases installed into
+  `~/.agents/skills` are removed** at startup (only directories marked as
+  installed by the combiner), since they'd shadow the live skills. Your own
+  skills and servers' standalone copies are untouched.
+- **Each combiner skill is a `/skill:<name>` command**, with autocomplete,
+  registered as it arrives. It expands the skill like Pi's own skill commands;
+  if the skill's server has since gone off for the chat, it says so instead.
+- **The combiner's directive goes into a named prompt section** instead of a
+  replaced system prompt, so it no longer freezes the prompt for other
+  extensions (or for the skills list).
+
+### Added
+
+- **`/mcp-combiner skills`** lists the combiner skills loaded for this chat,
+  their servers and commands, any left to Pi's copy from disk, and any that
+  failed to load and why.
+
+### Combiner
+
+- `mcp-combiner skills list` lists the skills the combiner serves and where
+  each is installed; `mcp-combiner status` names each server's skill.
+
 ## [0.27.0-dev.3] - 2026-11-28
 
 No extension changes. The combiner's skills sync now takes over a server's

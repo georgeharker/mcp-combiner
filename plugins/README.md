@@ -201,13 +201,25 @@ instructions-only.
 ## Skills
 
 Servers that publish a skill (svg-mcp's `svg-authoring`, cribsheet's `crib-memory`, …)
-get it installed for you. At session start each plugin runs
+get it to your agent without installing anything by hand.
+
+**Pi loads them live, in batches.** As each server comes up, the Pi plugin reads the skills
+this chat can see from the combiner, checks them against their manifests, and caches them
+(`$XDG_CACHE_HOME/mcp-combiner/pi-skills`). From the next turn the model has them in its
+skill list, and each one is a `/skill:<name>` command with autocomplete. No restart or
+`/reload` is needed, and skills of servers that are off for the chat aren't listed. A skill
+Pi already loaded from disk under the same name wins, unless the combiner installed that copy.
+`/mcp-combiner skills` shows what's loaded. Nothing installs into `~/.agents/skills` any more;
+the Pi plugin removes copies earlier releases put there (only ones marked as installed by the
+combiner), since they'd shadow the live skills.
+
+**Claude Code and OpenCode install them.** At session start their plugins run
 `mcp-combiner skills sync` in the background:
 
 | plugin | installs into | read by |
 | --- | --- | --- |
 | Claude Code | `$CLAUDE_CONFIG_DIR/skills` (else `~/.claude/skills`) | Claude Code |
-| Pi, OpenCode | `~/.agents/skills` | Pi, OpenCode |
+| OpenCode | `$XDG_CONFIG_HOME/opencode/skills` (else `~/.config/opencode/skills`) | OpenCode |
 
 - It installs the skill of every **enabled** server, and removes skills it installed for
   servers you've since removed or disabled. A skill installed during a session loads from
@@ -222,7 +234,9 @@ get it installed for you. At session start each plugin runs
   files) and whether it's installed in each target, and by whom; `mcp-combiner status`
   names each server's skill.
 - Run it yourself: `mcp-combiner skills status` (what would change) or
-  `mcp-combiner skills sync --target claude|agents|all`.
+  `mcp-combiner skills sync --target claude|opencode|all` (`all` is both). `--target agents`
+  (`~/.agents/skills`) still exists, but Pi reads that directory too, and a copy there
+  shadows Pi's live skills.
 
 The convention servers follow is in
 [docs/designs/skills-distribution.md](../docs/designs/skills-distribution.md).

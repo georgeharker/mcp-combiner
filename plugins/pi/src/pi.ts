@@ -13,7 +13,23 @@ export type SessionShutdownReason = "quit" | "reload" | "new" | "resume" | "fork
 
 export type SessionStartEvent = { reason: SessionStartReason; previousSessionFile?: string }
 export type SessionShutdownEvent = { reason: SessionShutdownReason; targetSessionFile?: string }
-export type BeforeAgentStartEvent = { systemPrompt: string }
+/** The structured options Pi builds the system prompt from (mutable in
+ *  before_agent_start; Pi diffs the resulting sections). Only what we touch. */
+export type SystemPromptOptions = {
+    skills?: Array<{
+        name: string
+        description: string
+        filePath: string
+        baseDir: string
+        source?: string
+        disableModelInvocation?: boolean
+        [key: string]: unknown
+    }>
+    sections?: Record<string, string>
+    forceSystemPrompt?: string
+    [key: string]: unknown
+}
+export type BeforeAgentStartEvent = { systemPrompt: string; systemPromptOptions?: SystemPromptOptions }
 export type BeforeAgentStartResult = { systemPrompt?: string } | void
 
 export type ExtensionContext = {
