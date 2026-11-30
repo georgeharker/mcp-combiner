@@ -6,6 +6,15 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- **`@earendil-works/pi-mcp` 1.7.0** (from 1.6). Tool results' structured
+  content may now be any JSON value, as the 2026-07-28 revision allows. The
+  connection still speaks the handshake era: `pi-mcp`'s support for the
+  stateless 2026-07-28 revision is on Pi's `main` and not yet released.
+
 ## [0.27.0-dev.4] - 2026-11-29
 
 ### Changed
