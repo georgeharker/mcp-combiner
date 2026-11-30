@@ -124,8 +124,37 @@ def _bind_one(host: str, port: int) -> socket.socket | None:
         ):
             logger.warning("bind: %s:%d isn't available here (%s) — skipped", host, port, exc)
             return None
+        if exc.errno == errno.EADDRINUSE:
+            holder = _port_holder(port)
+            raise OSError(
+                exc.errno,
+                f"{host}:{port} is already in use"
+                + (f" by PID {holder}" if holder else "")
+                + " (another mcp-combiner that didn't exit? stop it, or pick another port)",
+            ) from exc
         raise
     return sock
+
+
+def _port_holder(port: int) -> str | None:
+    """The PID(s) listening on TCP *port*, via lsof when it's available."""
+    import shutil
+    import subprocess
+
+    lsof = shutil.which("lsof")
+    if lsof is None:
+        return None
+    try:
+        out = subprocess.run(
+            [lsof, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pids = sorted({line.strip() for line in out.splitlines() if line.strip()})
+    return ", ".join(pids) or None
 
 
 def unreachable_origins(

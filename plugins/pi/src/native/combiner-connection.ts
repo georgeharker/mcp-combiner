@@ -196,6 +196,10 @@ export class NativeCombinerConnection implements CombinerConnection {
     private promptsFetchedAt = 0
     private resources: ResourceSummary[] | undefined
     private resourcesFetchedAt = 0
+    /** Bumped whenever the resource list may have changed (list_changed, reconnect). */
+    private resourcesEpoch = 0
+    private resourcesFetchedEpoch = -1
+    private resourcesInflight: Promise<ResourceSummary[]> | undefined
     private hooks: ConnectionHooks = {}
     state: ConnectionState = "disconnected"
     lastError: string | undefined
@@ -409,6 +413,8 @@ export class NativeCombinerConnection implements CombinerConnection {
         this.tools = undefined
         this.prompts = undefined
         this.resources = undefined
+        this.resourcesEpoch++
+        this.resourcesInflight = undefined
         this.state = "disconnected"
         try {
             await client?.close()
@@ -473,6 +479,8 @@ export class NativeCombinerConnection implements CombinerConnection {
                 this.tools = undefined
                 this.prompts = undefined
                 this.resources = undefined
+                this.resourcesEpoch++
+                this.resourcesInflight = undefined
                 try {
                     this.hooks.onToolsChanged?.()
                 } catch {
@@ -481,6 +489,8 @@ export class NativeCombinerConnection implements CombinerConnection {
             })
             client.onNotification("notifications/resources/list_changed", () => {
                 this.resources = undefined
+                this.resourcesEpoch++
+                this.resourcesInflight = undefined
                 try {
                     this.hooks.onToolsChanged?.()
                 } catch {
@@ -701,12 +711,30 @@ export class NativeCombinerConnection implements CombinerConnection {
      *  (uri/name/description/mimeType), so the cast narrows only metadata typing. */
     async listResources(force = false): Promise<ResourceSummary[]> {
         if (!force && this.resources && Date.now() - this.resourcesFetchedAt < LIST_CACHE_MS) return this.resources
-        const resources: ResourceSummary[] = ((await this.withStaleRetry("listResources", (c) =>
-            c.listResources(),
-        )) as unknown) as ResourceSummary[]
-        this.resources = resources
-        this.resourcesFetchedAt = Date.now()
-        return resources
+        // A forced listing reuses one fetched since the last change: list_changed
+        // and reconnects clear it, so it's current. The resource and skills passes
+        // of one re-sync then share a single listing (a catalog can be megabytes).
+        if (force && this.resources && this.resourcesEpoch === this.resourcesFetchedEpoch) return this.resources
+        // Concurrent callers share the request in flight.
+        if (this.resourcesInflight) return this.resourcesInflight
+        const epoch = this.resourcesEpoch
+        const pending = (async () => {
+            const resources: ResourceSummary[] = ((await this.withStaleRetry("listResources", (c) =>
+                c.listResources(),
+            )) as unknown) as ResourceSummary[]
+            if (epoch === this.resourcesEpoch) {
+                this.resources = resources
+                this.resourcesFetchedAt = Date.now()
+                this.resourcesFetchedEpoch = epoch
+            }
+            return resources
+        })()
+        this.resourcesInflight = pending
+        try {
+            return await pending
+        } finally {
+            if (this.resourcesInflight === pending) this.resourcesInflight = undefined
+        }
     }
 
     /** resources/read through the combiner. */

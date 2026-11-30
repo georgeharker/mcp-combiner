@@ -341,6 +341,12 @@ def create_combiner(
 
     @asynccontextmanager
     async def _lifespan(server: FastMCP) -> AsyncIterator[None]:
+        # uvicorn's signal handlers are installed by now: a signal also starts
+        # the shutdown deadline (mcp_combiner.exitguard).
+        from mcp_combiner import exitguard
+        from mcp_combiner.sharedserver import cleanup as cleanup_sharedservers
+
+        exitguard.arm(cleanup_sharedservers)
         await proc_manager.start_all()
 
         # Mount every enabled server.  OAuth servers are mounted even if

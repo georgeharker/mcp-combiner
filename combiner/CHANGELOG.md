@@ -4,6 +4,40 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [Unreleased]
+
+### Fixed
+
+- **A server with a very large catalog no longer starves the combiner**
+  (#23). An upstream serving ~20k resources (~8 MB in one `resources/list`
+  answer) pinned a core and made every server's listings time out: each
+  chat's listing, each Pi re-sync and each retry after a timed-out listing
+  re-read the whole catalog, and the SDK's stdio reader is quadratic on one
+  long line. Now each server's listings are shared:
+  - one fetch per server at a time; concurrent callers wait on it, and a
+    caller's 15 s deadline no longer cancels the fetch others are waiting on;
+  - the last good resource, template and prompt listing is kept and served
+    until the server announces a change (`list_changed`) or reconnects. Then
+    it's refreshed once, and callers that arrive during the refresh wait for
+    it (or get the previous listing if it fails or is slow);
+  - servers that don't declare `listChanged` are refreshed in the background
+    when their listing is over 30 minutes old;
+  - tools keep their existing cache; their listing is only shared.
+  A listing slower than 2 s or larger than 5000 items is logged once per
+  server, naming it.
+- **Shutdown can't hang any more.** A SIGTERM or SIGINT starts a 10 s
+  deadline (`MCP_COMBINER_SHUTDOWN_DEADLINE`); if the process is still alive
+  then (a busy event loop, or a teardown step that never returns), it runs the
+  sharedserver cleanup and exits, releasing its port. Before, such a process
+  kept the port, and every new start failed with "address already in use".
+- **A port already in use names the process holding it** ("… is already in
+  use by PID N").
+
+### Changed (Pi extension)
+
+- Concurrent and forced `resources/list` calls share one request until the
+  list changes, so a re-sync's resource and skills passes cost one listing.
+
 ## [0.27.0-dev.7] — 2026-11-29
 
 ### Fixed (Claude Code plugin)

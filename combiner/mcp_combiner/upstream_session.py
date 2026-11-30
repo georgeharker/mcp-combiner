@@ -127,6 +127,9 @@ def _repairing(
             instructions.record_identity(
                 server, raw.get("serverInfo") if isinstance(raw, dict) else None
             )
+            instructions.record_capabilities(
+                server, raw.get("capabilities") if isinstance(raw, dict) else None
+            )
         return raw
 
     return send_raw_request

@@ -124,6 +124,9 @@ class _ResourceNotifyHandler(MessageHandler):
     ) -> None:
         if self._duplicate(message):
             return
+        from mcp_combiner.mounts import invalidate_listings
+
+        invalidate_listings(self._server, ("list_resources", "list_resource_templates"))
         await self._forward(
             lambda c: c.send_resource_list_changed(),
             ResourcesListChanged(),
@@ -135,6 +138,9 @@ class _ResourceNotifyHandler(MessageHandler):
     ) -> None:
         if self._duplicate(message):
             return
+        from mcp_combiner.mounts import invalidate_listings
+
+        invalidate_listings(self._server, ("list_prompts",))
         await self._forward(
             lambda c: c.send_prompt_list_changed(),
             PromptsListChanged(),

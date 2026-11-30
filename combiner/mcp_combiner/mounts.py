@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+import weakref
 from typing import TYPE_CHECKING, Any
 
 from fastmcp.server.providers.base import Provider
@@ -24,6 +26,57 @@ if TYPE_CHECKING:
     from fastmcp import FastMCP
 
 logger = logging.getLogger("mcp-combiner")
+
+#: Listing ops that share one in-flight fetch per upstream (issue #23).
+_LIST_OPS = frozenset({"list_tools", "list_resources", "list_resource_templates", "list_prompts"})
+#: Of those, the ones whose last good result is KEPT and served until a change
+#: is announced. Tools aren't: the combiner's tool cache and priming own them.
+_KEPT_OPS = frozenset({"list_resources", "list_resource_templates", "list_prompts"})
+#: The list_changed capability that announces changes to each kept op.
+_CHANGE_KIND = {
+    "list_resources": "resources",
+    "list_resource_templates": "resources",
+    "list_prompts": "prompts",
+}
+#: An upstream that doesn't declare listChanged for a kind never tells us its
+#: list changed; its kept listing is refreshed in the background (callers keep
+#: getting it meanwhile) when it's older than this.
+UNANNOUNCED_REFRESH_S = 30 * 60
+#: A shared fetch running longer than this many deadlines is presumed wedged
+#: and replaced by the next caller.
+_WEDGED_DEADLINES = 2
+#: A listing slower or larger than these is logged once per server and op, so
+#: an upstream with a huge catalog is easy to name.
+SLOW_LISTING_S = 2.0
+LARGE_LISTING_ITEMS = 5000
+_reported_listings: set[tuple[str, str]] = set()
+
+#: server name -> its live BoundedListProviders (for invalidation).
+_by_server: dict[str, weakref.WeakSet[BoundedListProvider]] = {}
+
+
+def invalidate_listings(server: str, ops: tuple[str, ...] | None = None) -> None:
+    """*server*'s list changed (or it reconnected): refresh its kept listings
+    (all ops, or *ops*) now. Callers that arrive meanwhile wait for the
+    refresh (they're typically re-listing because of this change); if it fails
+    or times out they get the previous listing."""
+    for provider in list(_by_server.get(server, ())):
+        provider.invalidate(ops)
+
+
+class _Listing:
+    """One kept listing: the last good result, whether a change has been
+    announced since, and the single fetch in flight."""
+
+    __slots__ = ("result", "fetched_at", "dirty", "generation", "flight", "flight_started")
+
+    def __init__(self) -> None:
+        self.result: Any = None
+        self.fetched_at = 0.0
+        self.dirty = False
+        self.generation = 0
+        self.flight: asyncio.Task[Any] | None = None
+        self.flight_started = 0.0
 
 
 class BoundedListProvider(Provider):
@@ -62,6 +115,24 @@ class BoundedListProvider(Provider):
         self._inner = inner
         self._timeout = timeout
         self._server_name = server_name
+        # Per listing op: one shared fetch, and (for kept ops) the last good
+        # result, served until the upstream announces a change. Many chats
+        # listing at once, or a caller that timed out and retried, mustn't each
+        # re-fetch a large catalog (issue #23).
+        self._listings: dict[str, _Listing] = {}
+        if server_name:
+            _by_server.setdefault(server_name, weakref.WeakSet()).add(self)
+
+    def invalidate(self, ops: tuple[str, ...] | None = None) -> None:
+        for op in ops if ops is not None else tuple(self._listings):
+            listing = self._listings.get(op)
+            if listing is None or op not in _KEPT_OPS:
+                continue
+            listing.dirty = True
+            listing.generation += 1
+            inner_op = getattr(self._inner, op, None)
+            if inner_op is not None:
+                self._fetch(op, listing, inner_op)
 
     def __getattr__(self, name: str) -> Any:
         # Only reached for names not found locally or on Provider — delegate
@@ -73,6 +144,88 @@ class BoundedListProvider(Provider):
 
     # -- bounded listing / metadata resolution ------------------------------
 
+    def _fetch(self, op: str, listing: _Listing, inner_op: Any) -> asyncio.Task[Any]:
+        """The fetch in flight for *op*, starting one if none is. A finished
+        fetch swaps its result in (kept ops); one that started before a later
+        change was announced leaves the listing dirty and starts another."""
+        now = time.monotonic()
+        if listing.flight is not None and not listing.flight.done():
+            if now - listing.flight_started <= self._timeout * _WEDGED_DEADLINES:
+                return listing.flight
+            listing.flight.cancel()  # presumed wedged: replace it
+        started = listing.generation
+        task = asyncio.get_running_loop().create_task(inner_op())
+
+        def finished(t: asyncio.Task[Any]) -> None:
+            if listing.flight is t:
+                listing.flight = None
+            if t.cancelled() or t.exception() is not None:
+                return  # keep the previous listing; the next caller retries
+            self._report_if_heavy(op, time.monotonic() - now, t.result())
+            if op not in _KEPT_OPS:
+                return
+            listing.result = t.result()
+            listing.fetched_at = time.monotonic()
+            if listing.generation == started:
+                listing.dirty = False
+            else:
+                self._fetch(op, listing, inner_op)  # changed again meanwhile
+
+        task.add_done_callback(finished)
+        listing.flight = task
+        listing.flight_started = now
+        return task
+
+    def _report_if_heavy(self, op: str, seconds: float, result: Any) -> None:
+        try:
+            count = len(result)
+        except TypeError:
+            count = 0
+        if seconds < SLOW_LISTING_S and count < LARGE_LISTING_ITEMS:
+            return
+        key = (self._server_name or "?", op)
+        if key in _reported_listings:
+            return
+        _reported_listings.add(key)
+        logger.warning(
+            "Upstream '%s': %s took %.1fs and returned %d items; it is kept and "
+            "re-read only when the server announces a change",
+            key[0],
+            op,
+            seconds,
+            count,
+        )
+
+    async def _listed(self, op: str, inner_op: Any) -> Any:
+        """*op*'s listing for a caller, within the deadline."""
+        listing = self._listings.setdefault(op, _Listing())
+        kept = op in _KEPT_OPS
+        if kept and listing.fetched_at and not listing.dirty:
+            if (
+                time.monotonic() - listing.fetched_at > UNANNOUNCED_REFRESH_S
+                and not self._announces(op)
+            ):
+                self._fetch(op, listing, inner_op)  # background; serve what we have
+            return listing.result
+        task = self._fetch(op, listing, inner_op)
+        try:
+            # Shielded: a caller's deadline stops it waiting, not the shared fetch.
+            return await asyncio.wait_for(asyncio.shield(task), timeout=self._timeout)
+        except Exception as exc:
+            if kept and listing.fetched_at:
+                # The refresh failed or is slow: serve the previous listing.
+                logger.debug("listing %s of '%s' kept (%s)", op, self._server_name, exc)
+                return listing.result
+            raise
+
+    def _announces(self, op: str) -> bool:
+        from mcp_combiner import instructions
+
+        return bool(
+            self._server_name
+            and instructions.announces_list_changed(self._server_name, _CHANGE_KIND[op])
+        )
+
     def _bounded(self, op: str, *args: Any) -> Any:
         inner_op = getattr(self._inner, op, None)
         if inner_op is None:
@@ -80,6 +233,8 @@ class BoundedListProvider(Provider):
 
         async def bounded() -> Any:
             try:
+                if op in _LIST_OPS and not args:
+                    return await self._listed(op, inner_op)
                 return await asyncio.wait_for(inner_op(*args), timeout=self._timeout)
             except asyncio.TimeoutError as exc:
                 logger.warning(

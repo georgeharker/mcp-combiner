@@ -6,6 +6,21 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- **One resource listing per change.** Concurrent `resources/list` calls share
+  one request, and a forced listing reuses the last one unless the list has
+  changed since (`list_changed` or a reconnect). A re-sync's resource and
+  skills passes used to list twice; with a large catalog that was megabytes
+  each time.
+
+### Combiner
+
+- A server with a very large catalog no longer starves the combiner, and
+  shutdown has a hard deadline (#23); see the combiner's changelog.
+
 ## [0.27.0-dev.7] - 2026-11-29
 
 No extension changes. The Claude Code plugin's session-start hook now always

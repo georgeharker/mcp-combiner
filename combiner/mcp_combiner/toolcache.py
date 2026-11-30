@@ -524,6 +524,10 @@ def _on_upstream_tools_ready(name: str) -> None:
     published — the next fetch serves live truth and its merge promotion
     publishes if warranted.
     """
+    # A (re)connected upstream may serve different resources and prompts too.
+    from mcp_combiner.mounts import invalidate_listings
+
+    invalidate_listings(name)
     combiner = RUNTIME.combiner
     if combiner is None:
         clear_tool_cache()

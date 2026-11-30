@@ -201,3 +201,28 @@ describe("NativeCombinerConnection timers", () => {
         }
     })
 })
+
+describe("NativeCombinerConnection resource listing (issue #23)", () => {
+    it("concurrent and forced listings share one request until the list changes", async () => {
+        let listings = 0
+        const server = new FakeCombiner((method) => {
+            if (method === "resources/list") {
+                listings++
+                return { result: { resources: [{ uri: "skill://s/x/SKILL.md", name: "x" }] } }
+            }
+            return { result: {} }
+        })
+        const conn = makeConnection(server)
+        conn.bindUi({ hasUI: false })
+        conn.setToken("tok-res")
+        const [a, b] = await Promise.all([conn.listResources(true), conn.listResources(true)])
+        expect(a).toHaveLength(1)
+        expect(b).toHaveLength(1)
+        await conn.listResources(true)
+        expect(listings).toBe(1)
+        await conn.reset("list changed: reconnect")
+        await conn.listResources(true)
+        expect(listings).toBe(2)
+        await conn.reset("test end")
+    })
+})

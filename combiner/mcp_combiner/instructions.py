@@ -41,6 +41,27 @@ def record_identity(server: str, server_info: object) -> None:
         _identity[server] = name
 
 
+#: server -> the list kinds ("tools", "resources", "prompts") it declares
+#: listChanged for (from its initialize / discover capabilities).
+_announces: dict[str, frozenset[str]] = {}
+
+
+def record_capabilities(server: str, capabilities: object) -> None:
+    """Remember which lists *server* says it announces changes to."""
+    if not isinstance(capabilities, dict):
+        return
+    _announces[server] = frozenset(
+        kind
+        for kind in ("tools", "resources", "prompts")
+        if isinstance(capabilities.get(kind), dict) and capabilities[kind].get("listChanged")
+    )
+
+
+def announces_list_changed(server: str, kind: str) -> bool:
+    """Whether *server* declared listChanged for *kind* (False until it connects)."""
+    return kind in _announces.get(server, frozenset())
+
+
 def identity(server: str) -> str | None:
     """The name *server* reports for itself, once the combiner has connected."""
     return _identity.get(server)
@@ -55,3 +76,4 @@ def get(server: str) -> str | None:
 def reset() -> None:
     _by_server.clear()
     _identity.clear()
+    _announces.clear()

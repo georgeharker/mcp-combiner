@@ -1126,11 +1126,26 @@ def _unavailable_message(what: str, server: str, context: MiddlewareContext[Any]
     return _blocked_message("", server, sid, subject=what)
 
 
+_servers_by_length: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
+
+
+def _longest_first() -> tuple[str, ...]:
+    """The configured server names, longest first (cached per server set: the
+    per-chat list filters call this once per listed item)."""
+    global _servers_by_length
+    if RUNTIME.config is None:
+        return ()
+    names = tuple(RUNTIME.config.servers)
+    if _servers_by_length[0] != names:
+        _servers_by_length = (names, tuple(sorted(names, key=len, reverse=True)))
+    return _servers_by_length[1]
+
+
 def _server_of_tool(name: str) -> str | None:
     """The upstream owning tool or prompt *name* (longest prefix wins)."""
     if RUNTIME.config is None:
         return None
-    for sname in sorted(RUNTIME.config.servers, key=len, reverse=True):
+    for sname in _longest_first():
         if name.startswith(sname + "_"):
             return sname
     return None
@@ -1140,7 +1155,7 @@ def _server_of_uri(uri: str) -> str | None:
     """The upstream owning namespaced resource *uri* (longest prefix wins)."""
     if RUNTIME.config is None:
         return None
-    for sname in sorted(RUNTIME.config.servers, key=len, reverse=True):
+    for sname in _longest_first():
         if un_namespace_uri(uri, sname) is not None:
             return sname
     return None
