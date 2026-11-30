@@ -74,7 +74,17 @@ _emit_instructions() {
       "$(printf '%s' "$ctx" | _json_escape)" "$sys_field"
   fi
 }
-trap _emit_instructions EXIT
+# Always exit 0 with exactly one JSON object: Claude Code documents SessionStart hook
+# JSON as processed on exit 0. An unexpected abort (an unbound variable under set -u,
+# say) still emits the instructions, and says so in systemMessage instead of
+# passing a non-zero status through.
+_on_exit() {
+  local rc=$? # first statement: the status the hook was exiting with
+  [ "$rc" -eq 0 ] || warn "mcp-combiner: session-start aborted (exit $rc)"
+  _emit_instructions
+  exit 0
+}
+trap _on_exit EXIT
 
 # --- Resolve client PID (used below AND by the chat-identity bridge) --------------
 # $PPID is the wrapper shell that claude execs to run this hook — ephemeral, so
