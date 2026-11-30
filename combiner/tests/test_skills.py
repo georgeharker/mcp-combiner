@@ -25,7 +25,14 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from mcp_combiner.era import OFFER_2026_ENV
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 from mcp_combiner.skills_extension import entry_from
-from mcp_combiner.skills_sync import FetchedSkill, ServerStates, apply, plan, skill_roots
+from mcp_combiner.skills_sync import (
+    FetchedSkill,
+    ServerStates,
+    apply,
+    plan,
+    shared_dir_warnings,
+    skill_roots,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -447,3 +454,25 @@ async def test_skills_list_and_status_show_the_served_skills(
     assert "plain" in plain and "skill:" not in next(
         line for line in plain.splitlines() if " plain " in line
     )
+
+
+def test_shared_dir_warnings_only_for_symlinked_or_populated_agents_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    agents = tmp_path / ".agents" / "skills"
+    agents.mkdir(parents=True)
+    separate = tmp_path / "claude-skills"
+    separate.mkdir()
+    # A plain separate directory: silent.
+    assert shared_dir_warnings([("claude", separate), ("opencode", tmp_path / "oc")]) == []
+    # Claude's dir symlinked to ~/.agents/skills: warned.
+    link = tmp_path / "linked-skills"
+    link.symlink_to(agents)
+    warns = shared_dir_warnings([("claude", link)])
+    assert len(warns) == 1 and "shared with Pi" in warns[0]
+    # Two targets resolving to one directory: warned, synced once.
+    warns = shared_dir_warnings([("claude", link), ("opencode", agents)])
+    assert any("same directory" in w for w in warns)
+    # Asking for "agents" explicitly: silent.
+    assert shared_dir_warnings([("agents", agents)]) == []

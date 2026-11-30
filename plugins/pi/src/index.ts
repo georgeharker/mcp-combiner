@@ -40,7 +40,7 @@ import type {
     CommandSpec,
 } from "./pi.js"
 import { CombinerProcess, DEFAULT_PORT, env, type LogFn } from "./combiner-process.js"
-import { clearStaleInstalls, CombinerSkills, expandSkill, piLoadsMcpSkills } from "./native/skills.js"
+import { CombinerSkills, expandSkill, piLoadsMcpSkills } from "./native/skills.js"
 import { NativeCombinerConnection, activateNativeMode, waitForRegistration } from "./native/index.js"
 // ── TOOL SURFACE ───────────────────────────────────────────────────────────────
 // The mcp router (search/describe/call on the owned connection) + the native
@@ -324,12 +324,6 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                     },
                 }),
         })
-        // Copies earlier releases installed into ~/.agents/skills would shadow the
-        // live ones in later sessions: remove them (combiner-marked only), once.
-        if (!piLoadsMcpSkills()) {
-            const removed = clearStaleInstalls()
-            if (removed.length) clientLog("info", `skills: removed old installed copies from ~/.agents/skills: ${removed.join(", ")}`)
-        }
         const resyncAll = () => {
             // Prompts + footer re-sync on: list_changed notifications, reconnect
             // catch-up (fired by the connection itself), AND session_start — a
@@ -862,7 +856,11 @@ function skillsStatusText(skills: CombinerSkills | undefined): string {
     if (st.ready.length === 0 && st.onDisk.length === 0 && Object.keys(st.failed).length === 0)
         lines.push("  none served yet (no visible server publishes one, or servers are still arriving)")
     for (const s of st.ready) {
-        const where = st.onDisk.includes(s.name) ? "  [Pi's copy from disk is used]" : `  /skill:${s.name}`
+        const where = st.onDisk.includes(s.name)
+            ? "  [Pi's copy from disk is used]"
+            : st.superseded.includes(s.name)
+              ? `  /skill:${s.name}  (replaces the combiner-installed copy on disk; Pi may list /skill:${s.name} twice, ours runs)`
+              : `  /skill:${s.name}`
         lines.push(`  ${s.name}  [${s.server}]${where}`)
     }
     for (const [key, why] of Object.entries(st.failed)) lines.push(`  ✗ ${key}: ${why}`)

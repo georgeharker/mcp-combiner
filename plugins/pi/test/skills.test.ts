@@ -4,7 +4,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import {
-    clearStaleInstalls,
     CombinerSkills,
     expandSkill,
     parseFrontmatter,
@@ -205,13 +204,13 @@ describe("copies the combiner installed on disk", () => {
         expect(skills.status().onDisk).toEqual(["crib-memory"])
     })
 
-    it("are removed from ~/.agents/skills; user and standalone copies are kept", () => {
+    it("are left on disk (another client may read that directory)", async () => {
+        const { skills } = setup({ svg: { "svg-authoring": { "SKILL.md": skillMd("svg-authoring") } } })
+        await skills.refresh()
         const root = mkdtempSync(join(tmpdir(), "agents-skills-"))
-        diskSkill(root, "svg-authoring", { owner: "mcp-combiner", source: "svg-mcp" })
-        diskSkill(root, "crib-memory", { owner: "standalone", source: "cribsheet" })
-        diskSkill(root, "mine")
-        expect(clearStaleInstalls(root)).toEqual(["svg-authoring"])
-        expect(existsSync(join(root, "svg-authoring"))).toBe(false)
-        expect(readdirSync(root).sort()).toEqual(["crib-memory", "mine"])
+        const ours = diskSkill(root, "svg-authoring", { owner: "mcp-combiner", source: "svg-mcp" })
+        skills.apply(event([ours]))
+        expect(existsSync(join(root, "svg-authoring", "SKILL.md"))).toBe(true)
+        expect(skills.status().superseded).toEqual(["svg-authoring"])
     })
 })

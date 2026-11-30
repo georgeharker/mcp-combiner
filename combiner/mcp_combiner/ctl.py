@@ -918,6 +918,15 @@ async def cmd_skills(args: argparse.Namespace) -> int:
     else:
         names = skills_sync.TARGETS if args.target == "all" else (args.target,)
         roots = [(t, skills_sync.target_dir(t)) for t in names]
+    shared = skills_sync.shared_dir_warnings(roots)
+    # A directory reached through two targets is planned once.
+    deduped: dict[Path, tuple[str, Path]] = {}
+    for target, root in roots:
+        deduped.setdefault(root.resolve(), (target, root))
+    roots = list(deduped.values())
+    for w in shared:
+        if not getattr(args, "json", False):
+            print(f"warning: {w}", file=sys.stderr)
 
     code, health = await _rest(args, "GET", "/health")
     if code != 200 or not isinstance(health, dict):
@@ -938,7 +947,7 @@ async def cmd_skills(args: argparse.Namespace) -> int:
             for i in infos
         ]
         if args.json:
-            _emit(args, {"skills": rows, "warnings": warnings})
+            _emit(args, {"skills": rows, "warnings": warnings + shared})
             return 0
         for w in warnings:
             print(f"warning: {w}", file=sys.stderr)
@@ -967,7 +976,7 @@ async def cmd_skills(args: argparse.Namespace) -> int:
         for a in actions + failed:
             report.append({"target": target, "dir": str(root), **a.as_json()})
     if args.json:
-        _emit(args, {"applied": apply, "actions": report, "warnings": warnings})
+        _emit(args, {"applied": apply, "actions": report, "warnings": warnings + shared})
     else:
         for w in warnings:
             print(f"warning: {w}", file=sys.stderr)

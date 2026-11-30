@@ -6,6 +6,19 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.27.0-dev.6] - 2026-11-29
+
+### Fixed
+
+- **The extension no longer deletes combiner-installed skills from
+  `~/.agents/skills`.** That directory can be another client's skills
+  directory too (Claude Code's is often a symlink to it), so the cleanup
+  removed Claude Code's copies every time Pi started. Pi doesn't need it: each
+  turn, the live skill already replaces a combiner-installed copy from disk in
+  the model's skill list. Pi may then show `/skill:<name>` twice in
+  autocomplete; ours runs. `/mcp-combiner skills` says which skills that
+  applies to.
+
 ## [0.27.0-dev.5] - 2026-11-29
 
 ### Changed

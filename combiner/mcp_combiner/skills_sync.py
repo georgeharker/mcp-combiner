@@ -62,6 +62,43 @@ def target_dir(target: TargetName) -> Path:
     return Path.home() / ".agents" / "skills"
 
 
+def shared_dir_warnings(roots: list[tuple[str, Path]]) -> list[str]:
+    """Warnings for targets that land in another client's skills directory:
+    two targets resolving to one directory, or a non-"agents" target that IS
+    ~/.agents/skills (a symlink, typically Claude Code's skills dir) where Pi
+    loads the combiner's skills live. Silent for plain separate directories,
+    and for the shared one unless it is a symlink or holds combiner skills."""
+    out: list[str] = []
+    agents = target_dir("agents")
+    try:
+        agents_real = agents.resolve()
+    except OSError:
+        agents_real = agents
+    seen: dict[Path, str] = {}
+    for target, root in roots:
+        try:
+            real = root.resolve()
+        except OSError:
+            continue
+        if real in seen:
+            out.append(f"{target} and {seen[real]} are the same directory ({real}); synced once")
+            continue
+        seen[real] = target
+        if target in ("agents", "dir") or real != agents_real:
+            continue
+        linked = root.is_symlink() or any(p.is_symlink() for p in root.parents)
+        holds = real.is_dir() and any(
+            (read_marker(d) or {}).get("owner") == OWNER for d in real.iterdir() if d.is_dir()
+        )
+        if linked or holds:
+            out.append(
+                f"{target} ({root}) is {agents} (shared with Pi and OpenCode's Agent Skills "
+                "path). Pi loads the combiner's skills live and prefers them over copies "
+                "there, but lists /skill:<name> twice; a separate directory avoids that"
+            )
+    return out
+
+
 def digest(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 

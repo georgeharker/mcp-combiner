@@ -209,9 +209,10 @@ this chat can see from the combiner, checks them against their manifests, and ca
 skill list, and each one is a `/skill:<name>` command with autocomplete. No restart or
 `/reload` is needed, and skills of servers that are off for the chat aren't listed. A skill
 Pi already loaded from disk under the same name wins, unless the combiner installed that copy.
-`/mcp-combiner skills` shows what's loaded. Nothing installs into `~/.agents/skills` any more;
-the Pi plugin removes copies earlier releases put there (only ones marked as installed by the
-combiner), since they'd shadow the live skills.
+`/mcp-combiner skills` shows what's loaded. A copy the combiner installed on disk (for another
+client) is replaced by the live one in Pi's skill list and left on disk; Pi may then show
+`/skill:<name>` twice in autocomplete. If Claude Code's skills directory is a symlink to
+`~/.agents/skills`, `mcp-combiner skills sync` warns about it.
 
 **Claude Code and OpenCode install them.** At session start their plugins run
 `mcp-combiner skills sync` in the background:

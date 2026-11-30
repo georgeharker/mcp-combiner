@@ -4,6 +4,22 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.27.0-dev.6] — 2026-11-29
+
+### Added
+
+- **`skills sync|status|list` warn when a target is the shared
+  `~/.agents/skills`**: when, say, Claude Code's skills directory is a symlink
+  to it, or the directory already holds the combiner's skills. Pi reads that
+  directory too. Two targets that resolve to the same directory are synced
+  once. Plain separate directories stay silent.
+
+### Fixed (Pi extension)
+
+- It no longer deletes combiner-installed skills from `~/.agents/skills`,
+  which removed Claude Code's copies when that directory was shared; see
+  `plugins/pi/CHANGELOG.md`.
+
 ## [0.27.0-dev.5] — 2026-11-29
 
 No combiner changes. The Pi extension moves to `@earendil-works/pi-mcp` 1.7.0;

@@ -15,8 +15,9 @@
 //     since Pi has no unregisterCommand.
 // A skill Pi already loaded from disk under the same name wins (skipped here),
 // unless that copy is one the combiner installed (.installed-by owner
-// mcp-combiner): then the live one replaces it, and clearStaleInstalls()
-// removes such copies from ~/.agents/skills (where nothing installs any more).
+// mcp-combiner): then the live one replaces it in the turn's skill list. Such
+// copies are left on disk: another client may be reading that directory (e.g.
+// Claude Code's skills dir symlinked to ~/.agents/skills).
 // piLoadsMcpSkills() is the switch for a future Pi that loads MCP skills
 // itself (2026 revision + the skills extension): then this stands down.
 
@@ -149,33 +150,6 @@ export function combinerInstalled(dir: string): boolean {
     }
 }
 
-/** Remove the combiner-installed skill copies from *root* (default
- *  ~/.agents/skills): only directories whose marker says mcp-combiner. Returns
- *  the names removed. Earlier releases synced there; Pi now loads the
- *  combiner's skills live, and a copy there would shadow them. */
-export function clearStaleInstalls(root = join(homedir(), ".agents", "skills")): string[] {
-    const removed: string[] = []
-    let entries: string[]
-    try {
-        entries = readdirSync(root)
-    } catch {
-        return removed
-    }
-    for (const entry of entries) {
-        const dir = join(root, entry)
-        if (entry.startsWith(".") || !combinerInstalled(dir)) continue
-        try {
-            const gone = join(root, `.${entry}.old-${process.pid}`)
-            renameSync(dir, gone)
-            rmSync(gone, { recursive: true, force: true })
-            removed.push(entry)
-        } catch {
-            // best effort: leave it; it's superseded per turn anyway
-        }
-    }
-    return removed
-}
-
 export function defaultCacheRoot(): string {
     return join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "mcp-combiner", "pi-skills")
 }
@@ -184,6 +158,8 @@ export type SkillsStatus = {
     ready: BatchedSkill[]
     /** Names served but left to the copy Pi loaded from disk. */
     onDisk: string[]
+    /** Names whose combiner-installed disk copy the live skill replaces. */
+    superseded: string[]
     /** server/name -> why it isn't loaded. */
     failed: Record<string, string>
     standingDown: boolean
@@ -193,6 +169,7 @@ export class CombinerSkills {
     private ready = new Map<string, BatchedSkill>()
     private failed = new Map<string, string>()
     private onDisk = new Set<string>()
+    private superseded = new Set<string>()
     private commands = new Set<string>()
     private inflight: Promise<void> | undefined
     private again = false
@@ -361,10 +338,15 @@ export class CombinerSkills {
         const skills = (opts.skills ??= [])
         const ours = (s: PiSkill) => s.source === "mcp-combiner"
         // A disk copy the combiner installed is superseded by the live one.
+        const superseded = new Set<string>()
         for (let i = skills.length - 1; i >= 0; i--) {
             const s = skills[i]
-            if (!ours(s) && this.ready.has(s.name) && this.installedByCombiner(s.baseDir)) skills.splice(i, 1)
+            if (!ours(s) && this.ready.has(s.name) && this.installedByCombiner(s.baseDir)) {
+                superseded.add(s.name)
+                skills.splice(i, 1)
+            }
         }
+        this.superseded = superseded
         const fromDisk = new Set(skills.filter((s) => !ours(s)).map((s) => s.name))
         this.onDisk = new Set([...this.ready.keys()].filter((n) => fromDisk.has(n)))
         const add = [...this.ready.values()].filter((s) => !fromDisk.has(s.name))
@@ -394,6 +376,7 @@ export class CombinerSkills {
         return {
             ready: [...this.ready.values()],
             onDisk: [...this.onDisk],
+            superseded: [...this.superseded],
             failed: Object.fromEntries(this.failed),
             standingDown: piLoadsMcpSkills(),
         }
