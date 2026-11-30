@@ -6,6 +6,11 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.27.0-dev.7] - 2026-11-29
+
+No extension changes. The Claude Code plugin's session-start hook now always
+exits 0; see the combiner's changelog.
+
 ## [0.27.0-dev.6] - 2026-11-29
 
 ### Fixed

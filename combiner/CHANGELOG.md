@@ -4,6 +4,18 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.27.0-dev.7] — 2026-11-29
+
+### Fixed (Claude Code plugin)
+
+- **The SessionStart hook always exits 0.** It emits its instructions from
+  an EXIT trap, which passed on the status of whatever ended the script; an
+  unexpected abort (an unbound variable under `set -u`) exited non-zero, and
+  Claude Code documents SessionStart hook JSON as processed on exit 0 only.
+  The hook now exits 0 with exactly one JSON object, and an abort shows in its
+  `systemMessage` ("session-start aborted (exit N)"). Same fix as svg-mcp's
+  and cribsheet's hooks.
+
 ## [0.27.0-dev.6] — 2026-11-29
 
 ### Added
