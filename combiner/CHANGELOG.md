@@ -4,6 +4,22 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [Unreleased]
+
+### Changed (plugins)
+
+- **Session start never waits on finding the combiner.** The Pi and OpenCode
+  plugins no longer run `mcp-combiner --version` or a `uvx` fetch while they
+  start: they hand sharedserver one launcher command that applies the lookup
+  order when the combiner actually starts (`mcp-combiner` on PATH if at least
+  the pinned version, else the pinned release via uvx, else the latest
+  release, saying "trying the latest release"). A cold `uvx` fetch used to
+  block session start, and attaching to a running combiner paid ~0.7 s of
+  probes for nothing. When the plugin itself started the combiner, a
+  background check warns if it skipped a too-old PATH install or fell back
+  from the pin. The Claude Code hook skips its probes when the combiner is
+  already running. Same rule as svg-mcp's and cribsheet's plugins.
+
 ## [0.27.0-dev.9] — 2026-11-30
 
 ### Fixed

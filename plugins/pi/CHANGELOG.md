@@ -6,6 +6,17 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- **Session start never waits on finding the combiner.** No version probe or
+  `uvx` fetch runs while the extension starts: sharedserver gets one launcher
+  command that picks PATH (if at least the pinned version), the pinned
+  release, or the latest when the combiner actually starts. When the
+  extension started the combiner, a background check warns if it skipped a
+  too-old PATH install or the pin.
+
 ## [0.27.0-dev.9] - 2026-11-30
 
 ### Changed

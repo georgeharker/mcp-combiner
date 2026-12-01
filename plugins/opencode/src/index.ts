@@ -20,6 +20,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode-ai/plugin"
 import { resolveSharedserver } from "./sharedserver-resolve.js"
+import { launcherCommand, onPath, warnIfLauncherFellBack } from "./launcher.js"
 
 type Options = {
     // ── Registration ──────────────────────────────────────────────
@@ -178,13 +179,9 @@ function syncSkillsInBackground(
     } catch {
         return
     }
-    // With no resolved command, an `mcp-combiner` on PATH only if it's at least the
-    // pinned version (the launch rule); a too-old one is skipped, not used.
-    const onPath = probe({ cmd: "mcp-combiner", args: [] }, env)
-    const cmd =
-        command ??
-        (onPath.version && gte(onPath.version, pathMinVersion()) ? { cmd: "mcp-combiner", args: [] } : undefined)
-    if (!cmd) return
+    // With no resolved command (host-owned combiner), the launcher: the same rule as
+    // launching, decided when the sync runs, never probed here.
+    const cmd = command ?? launcherCommand(pathMinVersion().join("."), PLUGIN_VERSION)
     const logDir = join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "mcp-combiner")
     void (async () => {
         for (let i = 0; i < 60; i++) {
@@ -225,36 +222,8 @@ type Command = {
     /** The user's own extra args. Appended at spawn time only — never probed with. */
     extra?: string[]
     version?: [number, number, number]
-}
-
-/** Probe a command once for BOTH facts we need: is it runnable, and which version.
- *
- *  Presence is "spawn did not fail", NOT "exited 0": a pre-0.8.0 mcp-combiner exits 2 on
- *  `--version` (the flag did not exist yet), so an exit-status test reported *absent* for
- *  precisely the stale install MIN_COMBINER_VERSION exists to catch. spawnSync sets `error`
- *  (ENOENT) when the command cannot be resolved and EACCES when it is present but not
- *  executable; both mean unusable, so any error counts as absent. Resolution is left to
- *  spawn — hand-rolling a PATH walk means reimplementing PATHEXT, exec bits and symlink
- *  following, for no gain.
- *
- *  Probing uses ONLY the structural args. Folding the user's extras in here meant a single
- *  arg the CLI rejects in that position made a healthy install look stale AND broke the uvx
- *  fallbacks that carry the same extras — turning one bad option into "could not be found
- *  or fetched". */
-function probe(cmd: Command, env: NodeJS.ProcessEnv): { present: boolean; version?: [number, number, number] } {
-    const r = spawnSync(cmd.cmd, [...cmd.args, "--version"], { env })
-    if (r.error) return { present: false }
-    if (r.status !== 0) return { present: true }
-    return { present: true, version: parseVersion(`${r.stdout?.toString() ?? ""}${r.stderr?.toString() ?? ""}`) }
-}
-
-/** Probe, and accept only a combiner at or above the floor. Used for every auto-detected
- *  source so the guarantee is enforced rather than assumed — including the uvx tail, whose
- *  whole job is to be the known-good option. */
-function probeUsable(cmd: Command, env: NodeJS.ProcessEnv): Command | undefined {
-    const { version } = probe(cmd, env)
-    if (!version || !gte(version, MIN_COMBINER_VERSION)) return undefined
-    return { ...cmd, version }
+    /** The launcher (launcher.ts): it decides at start which combiner runs. */
+    launcher?: boolean
 }
 
 function splitArgs(value: string | undefined): string[] {
@@ -303,63 +272,38 @@ function pathMinVersion(): [number, number, number] {
     return pin && gte(pin, MIN_COMBINER_VERSION) ? pin : MIN_COMBINER_VERSION
 }
 
-function resolveCombiner(opts: Options, env: NodeJS.ProcessEnv, log?: LogFn, toast?: ToastFn): Command | undefined {
+function resolveCombiner(opts: Options, env: NodeJS.ProcessEnv): Command | undefined {
+    // Chosen WITHOUT probing (the rule shared with svg-mcp's and cribsheet's plugins):
+    // an explicit override (option, env command, dev checkout), else the launcher,
+    // which decides when the combiner starts: PATH if at least the pinned version →
+    // the pinned release via uvx → the latest release (launcher.ts). Plugin start
+    // never waits on a version probe or a uvx fetch. Every route runs a combiner >=
+    // the floor (the overrides are the user's say-so), so no probe for --mcp either.
+    const modern = MIN_COMBINER_VERSION
     const extra = opts.args ?? []
-    if (opts.command) return { cmd: opts.command, args: [], extra }
+    if (opts.command) return { cmd: opts.command, args: [], extra, version: modern }
     if (env.OPENCODE_MCP_COMBINER_COMMAND) {
         // $…_ARGS is part of the command spec (structural); opts.args is the user's extra.
         return {
             cmd: env.OPENCODE_MCP_COMBINER_COMMAND,
             args: splitArgs(env.OPENCODE_MCP_COMBINER_ARGS),
             extra,
+            version: modern,
         }
     }
 
     const checkout = opts.checkout ?? env.OPENCODE_MCP_COMBINER_CHECKOUT
-    if (checkout && existsSync(checkout) && probe({ cmd: "uv", args: [] }, env).present) {
+    if (checkout && existsSync(checkout) && onPath("uv", env.PATH)) {
         return {
             cmd: "uv",
             args: ["run", "--project", checkout, "python", "-m", "mcp_combiner"],
             extra,
+            version: modern,
         }
     }
 
-    // A PATH install is used only when it is at least this plugin's pinned version
-    // (pathMinVersion), never below the floor; older falls through to the pinned
-    // uvx release. The rule is shared with svg-mcp's and cribsheet's plugins.
-    const onPathCandidate: Command = { cmd: "mcp-combiner", args: [] }
-    const pathProbe = probe(onPathCandidate, env)
-    if (pathProbe.present) {
-        if (pathProbe.version && gte(pathProbe.version, pathMinVersion())) {
-            return { ...onPathCandidate, extra, version: pathProbe.version }
-        }
-        // Toast as well as log: this one is actionable — the user installed an
-        // mcp-combiner that we are now declining to use, and silently routing around it
-        // would be the confusing outcome. The uvx fallback below keeps them working
-        // meanwhile, so this is a nudge rather than an error.
-        const stale =
-            `mcp-combiner on PATH reports ${pathProbe.version?.join(".") ?? "a pre-0.8.0 version"}, ` +
-            `older than ${pathMinVersion().join(".")} (this plugin's pinned version) — ignoring it and fetching the pinned ` +
-            "release instead. Upgrade with: uv tool install --upgrade mcp-combiner"
-        log?.("warn", stale)
-        toast?.("warning", stale)
-    }
-
-    // Out-of-the-box path: no install required, fetch from PyPI. Pinned to this plugin's
-    // version so the pair moves in lockstep; if that exact release is missing (a failed
-    // publish, say) fall back to latest rather than failing outright. The probe both
-    // validates the pin and warms uv's cache, so the real spawn is a cache hit.
-    if (probe({ cmd: "uvx", args: [] }, env).present) {
-        if (PLUGIN_VERSION) {
-            const pinned = probeUsable({ cmd: "uvx", args: [`mcp-combiner@${PLUGIN_VERSION}`] }, env)
-            if (pinned) return { ...pinned, extra }
-            log?.("warn", `pinned mcp-combiner@${PLUGIN_VERSION} unavailable or too old; trying latest from PyPI`)
-        }
-        const latest = probeUsable({ cmd: "uvx", args: ["mcp-combiner"] }, env)
-        if (latest) return { ...latest, extra }
-    }
-
-    return undefined
+    if (!onPath("uvx", env.PATH) && !onPath("mcp-combiner", env.PATH)) return undefined
+    return { ...launcherCommand(pathMinVersion().join("."), PLUGIN_VERSION), extra, version: modern, launcher: true }
 }
 
 /** True if the combiner supports (needs) the `--mcp` serve flag. Unknown version →
@@ -374,8 +318,8 @@ function combinerNeedsMcpFlag(cmd: Command, env: NodeJS.ProcessEnv): boolean {
     // reduce `uv run --project … -m mcp_combiner` to a bare `uv --version` and read uv's
     // OWN version as the combiner's, while keeping the extras is what made healthy
     // installs look stale.
-    const ver = cmd.version ?? probe({ cmd: cmd.cmd, args: cmd.args }, env).version
-    return ver ? gte(ver, MIN_COMBINER_VERSION) : false
+    void env
+    return cmd.version ? gte(cmd.version, MIN_COMBINER_VERSION) : false
 }
 
 // ── servers.json resolution (mirrors the Claude mcp-combiner plugin probing) ──
@@ -671,7 +615,7 @@ const McpCombinerPlugin: Plugin = async ({ client }, options) => {
         toast("error", msg)
         return hooks
     }
-    const combiner = resolveCombiner(opts, env, log, toast)
+    const combiner = resolveCombiner(opts, env)
     if (!combiner) {
         const msg =
             "mcp-combiner could not be found or fetched; install uv and it will be fetched from " +
@@ -759,6 +703,13 @@ const McpCombinerPlugin: Plugin = async ({ client }, options) => {
     attached.push({ binary, name, env })
     if (pre === "stopped" || pre === "unknown") {
         log("info", `started combiner "${name}" (${wrapped.cmd} ${wrapped.args.join(" ")})`)
+        // We started it through the launcher: say (in the background) if it had to skip
+        // a too-old PATH install or the pinned release.
+        if (combiner.launcher)
+            warnIfLauncherFellBack(pathMinVersion().join("."), PLUGIN_VERSION, (m) => {
+                log("warn", m)
+                toast("warning", m)
+            }, env)
     } else {
         log("info", `attached to running combiner "${name}" (was ${pre})`)
     }

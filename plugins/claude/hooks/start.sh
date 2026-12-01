@@ -343,7 +343,40 @@ combiner_cmd=()
 # and uvx branches both probe). Reused by the serve-flag gate below so the same command is
 # not asked its version twice — which for the uvx branch means a second uv resolution.
 resolved_version=""
-if ! resolve_combiner_command; then
+
+# The launcher: picks PATH (if at least the pinned version) → the pinned release via uvx
+# → the latest release WHEN THE COMBINER STARTS, so nothing is probed here. Identical in
+# plugins/pi/src/launcher.ts and plugins/opencode/src/launcher.ts.
+_LAUNCHER_SCRIPT='min="$1"; pin="$2"; shift 2
+ver_ge() {
+  awk -v a="$1" -v b="$2" '"'"'BEGIN { split(a, x, /[^0-9]+/); split(b, y, /[^0-9]+/);
+    for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
+    exit 0 }'"'"'
+}
+if command -v mcp-combiner >/dev/null 2>&1; then
+  have=$(mcp-combiner --version 2>/dev/null | awk '"'"'{print $2}'"'"')
+  if [ -n "$have" ] && ver_ge "$have" "$min"; then exec mcp-combiner "$@"; fi
+  echo "mcp-combiner: the mcp-combiner on PATH (${have:-unknown version}) is older than $min; using the pinned release" >&2
+fi
+if [ -n "$pin" ]; then
+  if uvx "mcp-combiner@$pin" --version >/dev/null 2>&1; then exec uvx "mcp-combiner@$pin" "$@"; fi
+  echo "mcp-combiner: the pinned release $pin could not be fetched; trying the latest release" >&2
+fi
+exec uvx mcp-combiner "$@"'
+
+# Already running (sharedserver check: 0 = running, 1 = in its grace period)? Then this
+# session only attaches: no probe at all, so attaching sessions pay nothing. `use` still
+# needs a command, for the moment the combiner might exit in between: the launcher.
+_ss_name="${CLAUDE_MCP_COMBINER_NAME:-mcp-combiner}"
+_ss_check=2
+if [[ -x "$ss_bin" ]]; then
+  "$ss_bin" check "$_ss_name" >/dev/null 2>&1
+  _ss_check=$?
+fi
+if [[ "$_ss_check" -eq 0 || "$_ss_check" -eq 1 ]] && [[ -z "${CLAUDE_MCP_COMBINER_COMMAND:-}" && -z "${CLAUDE_MCP_COMBINER_CHECKOUT:-}" ]]; then
+  combiner_cmd=(sh -c "$_LAUNCHER_SCRIPT" mcp-combiner-launcher "$(path_min_version)" "$(plugin_version 2>/dev/null || true)")
+  resolved_version="$MIN_COMBINER_VERSION"
+elif ! resolve_combiner_command; then
   echo "mcp-combiner: cannot find or fetch the 'mcp-combiner' command." >&2
   echo "  Install uv (https://docs.astral.sh/uv/) and this plugin needs nothing else —" >&2
   echo "  it will fetch a pinned mcp-combiner from PyPI on demand." >&2
