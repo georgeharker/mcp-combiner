@@ -4,6 +4,19 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [Unreleased]
+
+### Fixed
+
+- **Large replies from stdio upstreams are read in linear time** (#23). The
+  MCP SDK's stdio reader re-copies the whole partial line for every chunk, so
+  one large message (a ~8 MB `resources/list`) cost seconds of event-loop time
+  and grew with the square of its size: 3.2 s for 32 MB, against 0.1 s now.
+  The combiner carries the SDK's `stdio_client` with only that loop replaced,
+  until the SDK fixes it (modelcontextprotocol/python-sdk#3699). A test fails
+  if the SDK's `stdio_client` changes or fastmcp stops using it, so the copy
+  can't silently drift.
+
 ## [0.27.0-dev.8] — 2026-11-30
 
 ### Fixed

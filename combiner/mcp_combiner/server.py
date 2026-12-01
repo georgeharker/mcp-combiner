@@ -243,6 +243,10 @@ def create_combiner(
     BackingProcessManager) so the caller can explicitly call stop_all()
     on shutdown.
     """
+    # Upstream stdio servers are read in linear time (python-sdk#3699).
+    from mcp_combiner import stdio_linear
+
+    stdio_linear.install()
     global _combiner_config
     global _conn_manager
     global _combiner_instance
