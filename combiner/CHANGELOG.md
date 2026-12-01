@@ -23,7 +23,7 @@ tagged `vX.Y.Z`.
   of a server's resources except the matches. A plain list (or
   `{"include": [...]}`) still lists only the matches; giving both is an error.
 - **Clients can ask `resources/list` for one URI prefix**:
-  `_meta: {"dev.mcp-combiner/uriPrefix": ["skill://"]}` returns only matching
+  `_meta: {"com.georgeharker.mcp-combiner/uriPrefix": ["skill://"]}` returns only matching
   entries, filtered before anything is sent. `mcp-combiner skills …` and the
   Pi extension use it, so finding skills or widgets no longer pulls every
   server's whole catalog. Other clients get the full list as before.

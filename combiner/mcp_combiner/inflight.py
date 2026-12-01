@@ -80,7 +80,7 @@ class Call:
 
 #: The ``_meta`` key a call's stream tag travels under (namespaced; stripped
 #: before anything reaches the upstream or the chat).
-TAG_KEY = "dev.mcp-combiner/call"
+TAG_KEY = "com.georgeharker.mcp-combiner/call"
 
 _inflight: dict[str, list[Call]] = {}
 #: The call this task is making (set by :func:`record`).

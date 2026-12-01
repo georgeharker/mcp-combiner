@@ -313,7 +313,7 @@ in its `env` (its `documentation` tool keeps working).
 
 The combiner's own clients (the Pi extension's skill and widget passes,
 `mcp-combiner skills …`) only ask for what they use: they put
-`_meta: {"dev.mcp-combiner/uriPrefix": ["skill://"]}` (or `"ui://"`) on
+`_meta: {"com.georgeharker.mcp-combiner/uriPrefix": ["skill://"]}` (or `"ui://"`) on
 `resources/list`, and the combiner returns only those entries. Other clients
 are unaffected.
 

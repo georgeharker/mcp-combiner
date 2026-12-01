@@ -1117,7 +1117,7 @@ def _for_client(error: UrlElicitationRequiredError, fctx: Context | None) -> Exc
 #: ``["skill://"]``. The combiner's own clients use it for internal passes
 #: (skills, widgets) so they never pull a server's whole catalog; any other
 #: client, or a request without it, gets the full list (issue #23).
-URI_PREFIX_META = "dev.mcp-combiner/uriPrefix"
+URI_PREFIX_META = "com.georgeharker.mcp-combiner/uriPrefix"
 
 
 def requested_uri_prefixes(fctx: Any) -> tuple[str, ...]:

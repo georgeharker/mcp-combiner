@@ -189,7 +189,7 @@ def _content_bytes(content: Any) -> bytes:
 
 async def skill_uris(client: Any) -> list[str]:
     """The URIs of the ``skill://`` resources the combiner serves *client*,
-    asking it to filter its side (``dev.mcp-combiner/uriPrefix``), so a server
+    asking it to filter its side (``com.georgeharker.mcp-combiner/uriPrefix``), so a server
     with a huge catalog doesn't ship it all just to find its skills. A server
     that ignores the filter still works: the result is filtered here too."""
     import mcp.types as mt

@@ -64,7 +64,7 @@ export type BatchedSkill = PiSkill & { server: string; digest: string }
 
 /** What a refresh needs from the connection. */
 export type SkillSource = {
-    /** Only resources under *prefixes*, filtered combiner-side (dev.mcp-combiner/uriPrefix). */
+    /** Only resources under *prefixes*, filtered combiner-side (com.georgeharker.mcp-combiner/uriPrefix). */
     listResourcesByPrefix(prefixes: string[]): Promise<ResourceSummary[]>
     readResource(uri: string): Promise<unknown>
 }

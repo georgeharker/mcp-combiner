@@ -12,7 +12,7 @@ entry also summarises the combiner's changes; the full list is in
 
 - **Skills and widgets are found without listing every resource.** The
   skills refresh asks the combiner for `skill://` resources only, and the
-  widget pass for `ui://` only (`_meta: {"dev.mcp-combiner/uriPrefix": …}`),
+  widget pass for `ui://` only (`_meta: {"com.georgeharker.mcp-combiner/uriPrefix": …}`),
   so a server with a huge catalog no longer costs megabytes per refresh.
 
 ### Combiner
