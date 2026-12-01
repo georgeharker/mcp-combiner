@@ -20,7 +20,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode-ai/plugin"
 import { resolveSharedserver } from "./sharedserver-resolve.js"
-import { launcherCommand, onPath, warnIfLauncherFellBack } from "./launcher.js"
+import { launcherCommand, onPath, pathVersion, versionGe, warnIfPinUnfetchable } from "./launcher.js"
 
 type Options = {
     // ── Registration ──────────────────────────────────────────────
@@ -272,6 +272,10 @@ function pathMinVersion(): [number, number, number] {
     return pin && gte(pin, MIN_COMBINER_VERSION) ? pin : MIN_COMBINER_VERSION
 }
 
+/** Set by resolveCombiner when it skipped a too-old `mcp-combiner` on PATH (the caller
+ *  logs and toasts it). */
+let stalePath: string | undefined
+
 function resolveCombiner(opts: Options, env: NodeJS.ProcessEnv): Command | undefined {
     // Chosen WITHOUT probing (the rule shared with svg-mcp's and cribsheet's plugins):
     // an explicit override (option, env command, dev checkout), else the launcher,
@@ -302,8 +306,13 @@ function resolveCombiner(opts: Options, env: NodeJS.ProcessEnv): Command | undef
         }
     }
 
-    if (!onPath("uvx", env.PATH) && !onPath("mcp-combiner", env.PATH)) return undefined
-    return { ...launcherCommand(pathMinVersion().join("."), PLUGIN_VERSION), extra, version: modern, launcher: true }
+    // A new-enough install on PATH is used directly (a local --version, bounded).
+    const min = pathMinVersion().join(".")
+    const have = pathVersion(env)
+    if (have && versionGe(have, min)) return { cmd: "mcp-combiner", args: [], extra, version: modern }
+    if (have) stalePath = `mcp-combiner on PATH is ${have}, older than ${min} (this plugin's pinned version), so it isn't used. Upgrade it: uv tool install --upgrade mcp-combiner (or your venv).`
+    if (!onPath("uvx", env.PATH)) return undefined
+    return { ...launcherCommand(min, PLUGIN_VERSION), extra, version: modern, launcher: true }
 }
 
 /** True if the combiner supports (needs) the `--mcp` serve flag. Unknown version →
@@ -616,6 +625,10 @@ const McpCombinerPlugin: Plugin = async ({ client }, options) => {
         return hooks
     }
     const combiner = resolveCombiner(opts, env)
+    if (stalePath) {
+        log("warn", stalePath)
+        toast("warning", stalePath)
+    }
     if (!combiner) {
         const msg =
             "mcp-combiner could not be found or fetched; install uv and it will be fetched from " +
@@ -703,10 +716,10 @@ const McpCombinerPlugin: Plugin = async ({ client }, options) => {
     attached.push({ binary, name, env })
     if (pre === "stopped" || pre === "unknown") {
         log("info", `started combiner "${name}" (${wrapped.cmd} ${wrapped.args.join(" ")})`)
-        // We started it through the launcher: say (in the background) if it had to skip
-        // a too-old PATH install or the pinned release.
+        // We started it through the uvx launcher: say (in the background) if the pinned
+        // release couldn't be fetched.
         if (combiner.launcher)
-            warnIfLauncherFellBack(pathMinVersion().join("."), PLUGIN_VERSION, (m) => {
+            warnIfPinUnfetchable(PLUGIN_VERSION, (m) => {
                 log("warn", m)
                 toast("warning", m)
             }, env)

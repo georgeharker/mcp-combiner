@@ -6,16 +6,30 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
-## [Unreleased]
+## [0.27.0] - 2026-11-30
+
+The stable release of the 0.27.0-dev series; each dev entry below has the
+detail.
+
+### Added
+
+- **The combiner's skills load into Pi live**, in batches as their servers
+  come up: listed to the model from the next turn, each a `/skill:<name>`
+  command; `/mcp-combiner skills` shows what's loaded.
 
 ### Changed
 
-- **Session start never waits on finding the combiner.** No version probe or
-  `uvx` fetch runs while the extension starts: sharedserver gets one launcher
-  command that picks PATH (if at least the pinned version), the pinned
-  release, or the latest when the combiner actually starts. When the
-  extension started the combiner, a background check warns if it skipped a
-  too-old PATH install or the pin.
+- **Session start never waits on finding the combiner**: a new-enough
+  `mcp-combiner` on PATH is used directly; otherwise a launcher fetches the
+  pinned release (or the latest, with a warning) when the combiner starts.
+- `@earendil-works/pi-mcp` 1.7.0. The directive is a prompt section, not a
+  forced system prompt. Skills and widgets are found without listing every
+  resource; one resource listing per change.
+
+### Combiner
+
+- 0.27.0: per-chat HTTP sessions by default, skills, fastmcp 4.2.6, and the
+  #23 fixes; see the combiner's changelog.
 
 ## [0.27.0-dev.9] - 2026-11-30
 

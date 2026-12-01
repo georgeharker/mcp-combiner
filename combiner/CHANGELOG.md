@@ -4,21 +4,48 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
-## [Unreleased]
+## [0.27.0] — 2026-11-30
 
-### Changed (plugins)
+The stable release of the 0.27.0-dev series; each dev entry below has the
+detail. Upgrading from 0.26.x, the behaviour changes to know:
 
-- **Session start never waits on finding the combiner.** The Pi and OpenCode
-  plugins no longer run `mcp-combiner --version` or a `uvx` fetch while they
-  start: they hand sharedserver one launcher command that applies the lookup
-  order when the combiner actually starts (`mcp-combiner` on PATH if at least
-  the pinned version, else the pinned release via uvx, else the latest
-  release, saying "trying the latest release"). A cold `uvx` fetch used to
-  block session start, and attaching to a running combiner paid ~0.7 s of
-  probes for nothing. When the plugin itself started the combiner, a
-  background check warns if it skipped a too-old PATH install or fell back
-  from the pin. The Claude Code hook skips its probes when the combiner is
-  already running. Same rule as svg-mcp's and cribsheet's plugins.
+- **Handshake-era HTTP/SSE upstreams get one upstream session per chat by
+  default**, so a stateful server sees each chat separately and its mid-call
+  questions, progress and logs reach the right chat. `"isolate": false` opts a
+  server out. Stdio upstreams stay shared by default (`"isolate": true` opts
+  in); 2026-revision upstreams are never isolated.
+- **A server that's off for a chat hides its resources and prompts too**, not
+  only its tools.
+
+### Added
+
+- **Skills**: servers publish them (svg-mcp's `svg-authoring`, cribsheet's
+  `crib-memory`); the combiner serves them per chat as `skill://` resources
+  and as `skills/list` for 2026 clients. Pi loads them live as servers come up
+  (`/skill:<name>`, `/mcp-combiner skills`); Claude Code and OpenCode install
+  them at session start. `mcp-combiner skills list|status|sync`;
+  `mcp-combiner status` names each server's skill.
+- `combiner__server_instructions(server)`: an upstream's own instructions,
+  on demand.
+- `resourceFilter` takes an exclude list; clients can ask `resources/list` for
+  one URI prefix (`_meta` `com.georgeharker.mcp-combiner/uriPrefix`).
+- Upstreams' completions, roots changes and resource subscriptions are
+  forwarded to the chat's own upstream.
+
+### Changed
+
+- **Built on fastmcp 4.2.6**, with the combiner building its own upstream
+  clients behind fastmcp's public proxy (`docs/designs/upstream-clients-option-b.md`).
+- **Plugins never block session start on finding the combiner**: PATH
+  (`mcp-combiner` at least the plugin's version) is used directly, otherwise a
+  launcher fetches the pinned release, or the latest with a warning.
+
+### Fixed
+
+- **A server with a very large catalog no longer starves the combiner** (#23):
+  listings are shared and kept until the server announces a change, large
+  stdio replies are read in linear time, and shutdown has a hard deadline.
+- The Claude Code session-start hook always exits 0.
 
 ## [0.27.0-dev.9] — 2026-11-30
 

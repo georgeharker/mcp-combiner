@@ -1,7 +1,9 @@
-// The combiner launcher: one command that picks which mcp-combiner to run WHEN IT
-// RUNS, so the extension never blocks on probing (a cold `uvx mcp-combiner@<pin>`
-// fetch can take many seconds, and attaching to a running combiner needs no probe at
-// all). Kept identical in plugins/pi/src/launcher.ts and plugins/opencode/src/launcher.ts.
+// The combiner launcher: the uvx route as one command that decides WHEN IT RUNS, so
+// the plugin never waits on uvx (a cold `uvx mcp-combiner@<pin>` fetch can take many
+// seconds). The plugins check PATH themselves first (pathVersion: local, bounded) and
+// run a new-enough `mcp-combiner` directly; the launcher is used otherwise, and by the
+// Claude hook when it only attaches. Kept identical in plugins/pi/src/launcher.ts and
+// plugins/opencode/src/launcher.ts (a test also checks the hook's copy).
 //
 // The order is the rule shared with svg-mcp's and cribsheet's plugins (after the
 // explicit overrides, which the caller handles):
@@ -11,7 +13,7 @@
 //   3. the latest release via uvx, saying so on stderr ("trying the latest release").
 // stderr lands in the combiner's capture log (sharedserver --log-file).
 
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { accessSync, constants } from "node:fs"
 import { delimiter, join } from "node:path"
 
@@ -81,31 +83,31 @@ export function versionGe(a: string, b: string): boolean {
     return true
 }
 
-/** After THIS plugin launched the combiner through the launcher: check in the
- *  background which way it went, and warn when it skipped a too-old PATH install or
- *  couldn't fetch the pinned release. Never blocks. */
-export function warnIfLauncherFellBack(
-    min: string,
+/** The version of the `mcp-combiner` on PATH, if there is one: a local
+ *  `--version`, bounded at 5 s (no fetch is involved). Undefined when it isn't on
+ *  PATH or doesn't answer. */
+export function pathVersion(env: NodeJS.ProcessEnv = process.env): string | undefined {
+    if (!onPath("mcp-combiner", env.PATH)) return undefined
+    const r = spawnSync("mcp-combiner", ["--version"], { stdio: "pipe", env, encoding: "utf8", timeout: 5_000 })
+    if (r.error || r.status !== 0) return undefined
+    return (r.stdout ?? "").trim().split(/\s+/)[1] || undefined
+}
+
+/** After THIS plugin launched the combiner through the uvx launcher: check in the
+ *  background whether the pinned release could be fetched, and warn if not (the
+ *  launcher then tried the latest). Never blocks; a probe that is killed or can't
+ *  start says nothing. */
+export function warnIfPinUnfetchable(
     pin: string | undefined,
     warn: (message: string) => void,
     env: NodeJS.ProcessEnv = process.env,
 ): void {
-    void (async () => {
-        if (onPath("mcp-combiner", env.PATH)) {
-            const { code, out } = await run("mcp-combiner", ["--version"], env)
-            const have = out.trim().split(/\s+/)[1] ?? ""
-            if (code === 0 && have && versionGe(have, min)) return // PATH used
-            warn(
-                `the mcp-combiner on PATH (${have || "unknown version"}) is older than ${min}, so it ` +
-                    "wasn't used. Upgrade it (uv tool install --upgrade mcp-combiner, or your venv).",
-            )
-        }
-        if (!pin) return
-        const { code } = await run("uvx", [`mcp-combiner@${pin}`, "--version"], env)
+    if (!pin) return
+    void run("uvx", [`mcp-combiner@${pin}`, "--version"], env).then(({ code }) => {
         if (code !== 0 && code !== null)
             warn(
                 `the pinned mcp-combiner ${pin} could not be fetched; trying the latest release. ` +
                     "The plugin and combiner versions may not match.",
             )
-    })()
+    })
 }

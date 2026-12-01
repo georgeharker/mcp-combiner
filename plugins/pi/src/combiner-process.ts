@@ -25,7 +25,7 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { resolveSharedserver } from "./sharedserver-resolve.js"
-import { launcherCommand, onPath, warnIfLauncherFellBack } from "./launcher.js"
+import { launcherCommand, onPath, pathVersion, versionGe, warnIfPinUnfetchable } from "./launcher.js"
 import type { Liveness } from "./native/combiner-connection.js"
 
 export type LogFn = (level: "info" | "warn" | "error", message: string) => void
@@ -144,11 +144,21 @@ function resolveCombiner(log: LogFn): Command | undefined {
         return { cmd: "uv", args: ["run", "--project", checkout, "python", "-m", "mcp_combiner"], extra, version: modern }
     }
 
-    if (!onPath("uvx") && !onPath("mcp-combiner")) {
-        log("error", "neither uvx nor mcp-combiner is on PATH; install uv (it fetches the combiner on demand)")
+    // A new-enough install on PATH is used directly (a local --version, bounded).
+    const min = pathMinVersion().join(".")
+    const have = pathVersion()
+    if (have && versionGe(have, min)) return { cmd: "mcp-combiner", args: [], extra, version: modern }
+    if (have)
+        log(
+            "warn",
+            `mcp-combiner on PATH is ${have}, older than ${min} (this extension's pinned version), so it isn't ` +
+                "used. Upgrade it: uv tool install --upgrade mcp-combiner (or your venv).",
+        )
+    if (!onPath("uvx")) {
+        log("error", "no new-enough mcp-combiner on PATH and no uvx to fetch one; install uv")
         return undefined
     }
-    return { ...launcherCommand(pathMinVersion().join("."), PLUGIN_VERSION), extra, version: modern, launcher: true }
+    return { ...launcherCommand(min, PLUGIN_VERSION), extra, version: modern, launcher: true }
 }
 
 /** True if the resolved combiner supports (needs) the `--mcp` serve flag. Every route
@@ -367,7 +377,7 @@ function planLaunch(log: LogFn): LaunchPlan | undefined {
         useArgs: [...useArgs(name, grace, captureFile), "--", combiner.cmd, ...wrappedArgs],
         logs: [captureFile, pyLogFile].filter((f) => f !== "none"),
         describe: combiner.launcher
-            ? `mcp-combiner launcher (PATH if >= ${pathMinVersion().join(".")}, else uvx ${PLUGIN_VERSION ?? "latest"}) ` +
+            ? `mcp-combiner via uvx ${PLUGIN_VERSION ?? "latest"} (the latest if the pin can't be fetched) ` +
               serveArgs(combiner, cfgPath, port, pyLogFile).join(" ")
             : `${combiner.cmd} ${wrappedArgs.join(" ")}`,
         launcher: combiner.launcher ? { min: pathMinVersion().join("."), pin: PLUGIN_VERSION } : undefined,
@@ -811,10 +821,9 @@ export class CombinerProcess {
         if (!result.attached) return false
         if (result.launched) {
             this.noteLaunched()
-            // We started it through the launcher: say (in the background) if it had to
-            // skip a too-old PATH install or the pinned release.
-            if (plan.launcher)
-                warnIfLauncherFellBack(plan.launcher.min, plan.launcher.pin, (m) => this.log("warn", m))
+            // We started it through the uvx launcher: say (in the background) if the
+            // pinned release couldn't be fetched.
+            if (plan.launcher) warnIfPinUnfetchable(plan.launcher.pin, (m) => this.log("warn", m))
         }
         this.recordAttachment(plan)
         return true
