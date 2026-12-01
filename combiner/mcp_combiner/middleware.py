@@ -504,6 +504,9 @@ class ToolProcessingMiddleware(Middleware):
         call_next: CallNext[mt.ListResourcesRequest, Sequence[Resource]],
     ) -> Sequence[Resource]:
         resources = await call_next(context)
+        prefixes = requested_uri_prefixes(context.fastmcp_context)
+        if prefixes:
+            resources = [r for r in resources if str(r.uri).startswith(prefixes)]
         blocked = _blocked_servers(context)
         if not blocked:
             return resources
@@ -515,6 +518,9 @@ class ToolProcessingMiddleware(Middleware):
         call_next: CallNext[mt.ListResourceTemplatesRequest, Sequence[ResourceTemplate]],
     ) -> Sequence[ResourceTemplate]:
         templates = await call_next(context)
+        prefixes = requested_uri_prefixes(context.fastmcp_context)
+        if prefixes:
+            templates = [t for t in templates if str(t.uri_template).startswith(prefixes)]
         blocked = _blocked_servers(context)
         if not blocked:
             return templates
@@ -1104,6 +1110,29 @@ def _for_client(error: UrlElicitationRequiredError, fctx: Context | None) -> Exc
         return error
     steps = "; ".join(f"{e.message}: {e.url}" for e in error.elicitations) or str(error)
     return ToolError(f"A step in the browser is needed first ({steps}). Open it, then retry.")
+
+
+#: ``_meta`` key a client puts on ``resources/list`` (or templates) to get only
+#: the entries whose URI starts with one of the given prefixes, e.g.
+#: ``["skill://"]``. The combiner's own clients use it for internal passes
+#: (skills, widgets) so they never pull a server's whole catalog; any other
+#: client, or a request without it, gets the full list (issue #23).
+URI_PREFIX_META = "dev.mcp-combiner/uriPrefix"
+
+
+def requested_uri_prefixes(fctx: Any) -> tuple[str, ...]:
+    """The URI prefixes this request's ``_meta`` asks the listing to keep
+    (empty: no filter). Read through fastmcp's public ``request_context.meta``."""
+    try:
+        meta = fctx.request_context.meta if fctx is not None else None
+    except (RuntimeError, AttributeError):
+        return ()
+    value = meta.get(URI_PREFIX_META) if isinstance(meta, dict) else None
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return ()
+    return tuple(p for p in value if isinstance(p, str) and p)
 
 
 def _blocked_servers(context: MiddlewareContext[Any]) -> set[str]:

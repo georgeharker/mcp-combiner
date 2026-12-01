@@ -290,22 +290,23 @@ class BoundedListProvider(Provider):
         return self._filtered(await self._bounded("list_resource_templates") or [], "uri_template")
 
     def _filtered(self, items: Any, attr: str) -> Any:
-        """*items* narrowed by the server's ``resourceFilter`` (read per listing,
-        so a config reload applies without a remount)."""
+        """*items* narrowed by the server's ``resourceFilter`` include or exclude
+        list (read per listing, so a config reload applies without a remount)."""
         from mcp_combiner.runtime import RUNTIME
 
         config = RUNTIME.config
         srv = config.servers.get(self._server_name) if config and self._server_name else None
-        if srv is None or not srv.resource_filter:
+        if srv is None or not (srv.resource_filter or srv.resource_exclude):
             return items
         import fnmatch
 
-        patterns = srv.resource_filter
-        return [
-            item
-            for item in items
-            if any(fnmatch.fnmatchcase(str(getattr(item, attr, "")), p) for p in patterns)
-        ]
+        def matches(item: Any, patterns: list[str]) -> bool:
+            uri = str(getattr(item, attr, ""))
+            return any(fnmatch.fnmatchcase(uri, p) for p in patterns)
+
+        if srv.resource_filter:
+            return [item for item in items if matches(item, srv.resource_filter)]
+        return [item for item in items if not matches(item, srv.resource_exclude)]
 
     async def get_resource_template(self, uri: str, version: Any = None) -> Any:
         return await self._bounded("get_resource_template", uri, version)

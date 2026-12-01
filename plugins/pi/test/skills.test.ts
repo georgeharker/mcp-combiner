@@ -39,8 +39,12 @@ function fakeSource(served: Record<string, Record<string, Record<string, string>
     return {
         reads,
         files,
-        async listResources() {
-            return [...files.keys()].filter((u) => !u.includes("/refs/")).map((uri) => ({ uri }))
+        prefixRequests: [] as string[][],
+        async listResourcesByPrefix(prefixes: string[]) {
+            this.prefixRequests.push(prefixes)
+            return [...files.keys()]
+                .filter((u) => !u.includes("/refs/") && prefixes.some((p) => u.startsWith(p)))
+                .map((uri) => ({ uri }))
         },
         async readResource(uri: string) {
             reads.push(uri)
@@ -101,6 +105,8 @@ describe("CombinerSkills", () => {
         expect(readFileSync(join(s.baseDir, "refs", "a.md"), "utf8")).toBe("ref")
         expect(commands).toEqual(["skill:svg-authoring"])
         expect(changes()).toBe(1)
+        // Only skill:// entries are asked for (filtered combiner-side).
+        expect(source.prefixRequests).toEqual([["skill://"]])
 
         source.reads.length = 0
         await skills.refresh()

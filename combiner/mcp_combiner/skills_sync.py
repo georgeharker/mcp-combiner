@@ -187,6 +187,30 @@ def _content_bytes(content: Any) -> bytes:
     raise ValueError("resource has neither text nor blob content")
 
 
+async def skill_uris(client: Any) -> list[str]:
+    """The URIs of the ``skill://`` resources the combiner serves *client*,
+    asking it to filter its side (``dev.mcp-combiner/uriPrefix``), so a server
+    with a huge catalog doesn't ship it all just to find its skills. A server
+    that ignores the filter still works: the result is filtered here too."""
+    import mcp.types as mt
+
+    from mcp_combiner.middleware import URI_PREFIX_META
+
+    uris: list[str] = []
+    cursor: str | None = None
+    seen: set[str] = set()
+    while True:
+        params = mt.PaginatedRequestParams.model_validate(
+            {"_meta": {URI_PREFIX_META: [SKILL_SCHEME]}, "cursor": cursor}
+        )
+        page = await client.session.list_resources(params=params)
+        uris.extend(str(r.uri) for r in page.resources if str(r.uri).startswith(SKILL_SCHEME))
+        cursor = page.next_cursor
+        if not cursor or cursor in seen:
+            return uris
+        seen.add(cursor)
+
+
 def skill_roots(uris: list[str]) -> list[tuple[str, str]]:
     """``(server, name)`` for every ``skill://<server>/<name>/SKILL.md`` listed."""
     roots = []
@@ -203,7 +227,7 @@ async def fetch(client: Any) -> tuple[list[FetchedSkill], list[str]]:
     """Every skill the combiner serves to *client* (a connected
     ``fastmcp.Client``), verified against its manifest; plus warnings for
     skills that couldn't be read or didn't verify (they are left out)."""
-    uris = [str(r.uri) for r in await client.list_resources()]
+    uris = await skill_uris(client)
     skills: list[FetchedSkill] = []
     warnings: list[str] = []
     for server, name in skill_roots(uris):
@@ -260,7 +284,7 @@ async def describe(client: Any) -> tuple[list[SkillInfo], list[str]]:
     """Every skill the combiner serves to *client*: its name, description,
     file count and manifest digest (reads SKILL.md and _manifest only); plus
     warnings for skills that couldn't be read."""
-    uris = [str(r.uri) for r in await client.list_resources()]
+    uris = await skill_uris(client)
     infos: list[SkillInfo] = []
     warnings: list[str] = []
     for server, name in skill_roots(uris):

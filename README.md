@@ -275,7 +275,7 @@ format is supported:
 | `auth`         | `string\|object`   | Authentication config (see below)                                                                                                                  |
 | `sharedServer` | `string`           | Name of a `sharedServers` entry to start before connecting (see below)                                                                             |
 | `toolFilter`   | `string[]`         | Glob patterns; only matching tool names are exposed (empty = all)                                                                                  |
-| `resourceFilter` | `string[]`       | Glob patterns on resource URIs (templates: URI templates) as the server names them; only matching ones are listed (empty = all). `["ui://*"]` keeps just interactive widgets — see [Large lists](#large-lists-paging-and-resourcefilter) |
+| `resourceFilter` | `string[] \| object` | Which of the server's resources (and templates) are listed, by glob on the URI as the server names it: a list or `{"include": [...]}` lists only matches; `{"exclude": [...]}` lists all but matches (not both). `["ui://*"]` keeps just interactive widgets — see [Large lists](#large-lists-paging-and-resourcefilter) |
 | `permissions`  | `object`           | Opt-in per-call allow/deny/elicit policy for this server's tools — see [Combiner-side tool-call permissions](#combiner-side-tool-call-permissions) |
 | `isolate`      | `boolean`          | Give each chat its own upstream MCP session (HTTP/SSE) or subprocess (stdio) — see [isolate](#isolate--per-chat-sessions)                          |
 | `externalServer` | `string`         | Name of an `externalServers` entry — a non-owned process (e.g. a `docker run` container) — see [externalServer](#externalserver--non-owned-processes)                                                           |
@@ -298,6 +298,24 @@ client. For a server whose resources aren't useful as context, list fewer:
 ```json
 "gcloud-prometheus": {"url": "…", "resourceFilter": ["ui://*"]}
 ```
+
+or keep everything except one kind:
+
+```json
+"some-docs-server": {"command": "…", "resourceFilter": {"exclude": ["docs://*"]}}
+```
+
+`resourceFilter` narrows what clients see; the combiner still fetches the
+server's full list (once per change). If the server can stop listing them at
+the source, prefer that: `mcp-victoriametrics`, for one, lists its whole
+documentation as ~20k resources unless `MCP_DISABLE_RESOURCES=true` is set
+in its `env` (its `documentation` tool keeps working).
+
+The combiner's own clients (the Pi extension's skill and widget passes,
+`mcp-combiner skills …`) only ask for what they use: they put
+`_meta: {"dev.mcp-combiner/uriPrefix": ["skill://"]}` (or `"ui://"`) on
+`resources/list`, and the combiner returns only those entries. Other clients
+are unaffected.
 
 Its tools are unaffected, and a resource read by URI still works.
 

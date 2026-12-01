@@ -94,16 +94,20 @@ class ResourceListPagingMiddleware(Middleware):
 
 def _walk_key(context: MiddlewareContext[Any]) -> str | None:
     """The chat whose walk this is: its token, else its connection."""
-    from mcp_combiner.middleware import _chat_token
+    from mcp_combiner.middleware import _chat_token, requested_uri_prefixes
     from mcp_combiner.runtime import downstream_connection
 
+    # A filtered listing is its own walk: its pages must never be served from
+    # (or into) the same chat's unfiltered walk.
+    prefixes = requested_uri_prefixes(context.fastmcp_context)
+    suffix = f"|{','.join(prefixes)}" if prefixes else ""
     token = _chat_token()
     if token:
-        return f"token:{token}"
+        return f"token:{token}{suffix}"
     fctx = context.fastmcp_context
     rc = fctx.request_context if fctx is not None else None
     connection = downstream_connection(rc.session) if rc is not None else None
-    return f"conn:{id(connection)}" if connection is not None else None
+    return f"conn:{id(connection)}{suffix}" if connection is not None else None
 
 
 def _cursor(context: MiddlewareContext[Any]) -> str | None:

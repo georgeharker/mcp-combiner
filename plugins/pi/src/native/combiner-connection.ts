@@ -737,6 +737,28 @@ export class NativeCombinerConnection implements CombinerConnection {
         }
     }
 
+    /** The resources whose URI starts with one of *prefixes*, asking the combiner to
+     *  filter its side (`_meta["dev.mcp-combiner/uriPrefix"]`) so an internal pass
+     *  never pulls a server's whole catalog (a docs server can list ~20k resources,
+     *  ~8 MB). Not cached: the answer is small. Filtered here too, in case a server
+     *  ignores the hint. */
+    async listResourcesByPrefix(prefixes: string[]): Promise<ResourceSummary[]> {
+        const out: ResourceSummary[] = []
+        const seen = new Set<string>()
+        let cursor: string | undefined
+        for (;;) {
+            const params: Record<string, unknown> = { _meta: { "dev.mcp-combiner/uriPrefix": prefixes } }
+            if (cursor) params.cursor = cursor
+            const page = (await this.withStaleRetry("listResourcesByPrefix", (c) =>
+                c.request("resources/list", params),
+            )) as { resources?: ResourceSummary[]; nextCursor?: string }
+            for (const r of page.resources ?? []) if (prefixes.some((p) => r.uri.startsWith(p))) out.push(r)
+            cursor = page.nextCursor
+            if (!cursor || seen.has(cursor)) return out
+            seen.add(cursor)
+        }
+    }
+
     /** resources/read through the combiner. */
     async readResource(uri: string): Promise<unknown> {
         return this.withStaleRetry(`readResource ${uri}`, (c) => c.readResource(uri))

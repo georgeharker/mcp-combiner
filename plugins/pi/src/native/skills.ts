@@ -64,7 +64,8 @@ export type BatchedSkill = PiSkill & { server: string; digest: string }
 
 /** What a refresh needs from the connection. */
 export type SkillSource = {
-    listResources(force?: boolean): Promise<ResourceSummary[]>
+    /** Only resources under *prefixes*, filtered combiner-side (dev.mcp-combiner/uriPrefix). */
+    listResourcesByPrefix(prefixes: string[]): Promise<ResourceSummary[]>
     readResource(uri: string): Promise<unknown>
 }
 
@@ -214,7 +215,7 @@ export class CombinerSkills {
     private async refreshOnce(): Promise<void> {
         let resources: ResourceSummary[]
         try {
-            resources = await this.opts.source.listResources(true)
+            resources = await this.opts.source.listResourcesByPrefix([SCHEME])
         } catch (e) {
             this.opts.log("warn", `skills: listing failed (${e instanceof Error ? e.message : String(e)})`)
             return

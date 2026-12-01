@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx2
+import mcp.types as mt
 import pytest
 from conftest import ProcFactory, mockserver_argv
 from fastmcp import Client
@@ -23,6 +24,7 @@ from mcp_types import METHOD_NOT_FOUND
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from mcp_combiner.era import OFFER_2026_ENV
+from mcp_combiner.middleware import URI_PREFIX_META
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 from mcp_combiner.skills_extension import entry_from
 from mcp_combiner.skills_sync import (
@@ -32,6 +34,7 @@ from mcp_combiner.skills_sync import (
     plan,
     shared_dir_warnings,
     skill_roots,
+    skill_uris,
 )
 
 pytestmark = pytest.mark.e2e
@@ -476,3 +479,78 @@ def test_shared_dir_warnings_only_for_symlinked_or_populated_agents_dir(
     assert any("same directory" in w for w in warns)
     # Asking for "agents" explicitly: silent.
     assert shared_dir_warnings([("agents", agents)]) == []
+
+
+# ── resource filters (issue #23) ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("raw", "include", "exclude"),
+    [
+        (None, [], []),
+        (["ui://*"], ["ui://*"], []),
+        ({"include": ["ui://*"]}, ["ui://*"], []),
+        ({"exclude": ["docs://*"]}, [], ["docs://*"]),
+    ],
+    ids=["none", "list", "include", "exclude"],
+)
+def test_resource_filter_takes_an_include_or_an_exclude_list(
+    raw: Any, include: list[str], exclude: list[str]
+) -> None:
+    from mcp_combiner.config import ServerConfig
+
+    entry: dict[str, Any] = {"command": "x"}
+    if raw is not None:
+        entry["resourceFilter"] = raw
+    srv = ServerConfig.from_dict("s", entry)
+    assert (srv.resource_filter, srv.resource_exclude) == (include, exclude)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [{"include": ["a"], "exclude": ["b"]}, {"only": ["a"]}, "ui://*", {"exclude": "docs://*"}],
+    ids=["both", "unknown-key", "string", "exclude-not-list"],
+)
+def test_resource_filter_rejects_bad_shapes(raw: Any) -> None:
+    from mcp_combiner.config import ServerConfig
+
+    with pytest.raises(ValueError, match="resourceFilter"):
+        ServerConfig.from_dict("s", {"command": "x", "resourceFilter": raw})
+
+
+async def test_a_uri_prefix_filter_returns_only_matching_resources(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    """Our clients ask the combiner to filter its side (_meta uriPrefix): only
+    skill:// entries come back; an unfiltered listing still has everything."""
+    write_skill(tmp_path / "skills")
+    combiner = await start(procs, tmp_path, {"mockup": tmp_path / "skills"})
+    async with Client(f"{combiner.mcp_url}/chat-sk-prefix", mode=CLIENT_CONNECT_MODE) as c:
+        everything = [str(r.uri) for r in await c.list_resources()]
+        assert any(not u.startswith("skill://") for u in everything), everything
+        assert await skill_uris(c) == [u for u in everything if u.startswith("skill://")]
+        params = mt.PaginatedRequestParams.model_validate(
+            {"_meta": {URI_PREFIX_META: ["skill://"]}}
+        )
+        page = await c.session.list_resources(params=params)
+        assert page.resources and all(str(r.uri).startswith("skill://") for r in page.resources)
+
+
+async def test_resource_filter_exclude_hides_matching_resources(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    write_skill(tmp_path / "skills")
+    argv = mockserver_argv("mockup", "stdio")
+    entry = {
+        "command": argv[0],
+        "args": argv[1:],
+        "env": {"MOCK_SKILLS_DIR": str(tmp_path / "skills")},
+        "resourceFilter": {"exclude": ["skill://*"]},
+    }
+    config = tmp_path / "servers.json"
+    config.write_text(json.dumps({"mcpServers": {"mockup": entry}}))
+    combiner = await procs.start_combiner(config)
+    await combiner.wait_server_state("mockup", ("ready",), timeout=60.0)
+    async with Client(f"{combiner.mcp_url}/chat-sk-excl", mode=CLIENT_CONNECT_MODE) as c:
+        uris = [str(r.uri) for r in await c.list_resources()]
+    assert uris and not any(u.startswith("skill://") for u in uris), uris

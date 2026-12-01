@@ -58,6 +58,8 @@ export interface CombinerConnection {
     listPrompts(force?: boolean): Promise<PromptSummary[]>
     getPrompt(name: string, args: Record<string, string>): Promise<unknown>
     listResources(force?: boolean): Promise<ResourceSummary[]>
+    /** Only resources under *prefixes*, filtered combiner-side. */
+    listResourcesByPrefix(prefixes: string[]): Promise<ResourceSummary[]>
     readResource(uri: string): Promise<unknown>
     /** Call a combiner tool. `options.signal` rides into the transport — pi's cancel
      *  aborts upstream work and widget holds. Throws on transport failure (with a

@@ -69,6 +69,9 @@ class CatalogConnection extends NativeCombinerConnection {
     override listResources(): Promise<ResourceSummary[]> {
         return this.resourceList()
     }
+    override listResourcesByPrefix(): Promise<ResourceSummary[]> {
+        return this.resourceList()
+    }
 }
 
 const catalog = (prefix: string, n: number): ToolSummary[] =>

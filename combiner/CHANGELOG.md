@@ -17,6 +17,17 @@ tagged `vX.Y.Z`.
   if the SDK's `stdio_client` changes or fastmcp stops using it, so the copy
   can't silently drift.
 
+### Added
+
+- **`resourceFilter` takes an exclude list**: `{"exclude": [...]}` lists all
+  of a server's resources except the matches. A plain list (or
+  `{"include": [...]}`) still lists only the matches; giving both is an error.
+- **Clients can ask `resources/list` for one URI prefix**:
+  `_meta: {"dev.mcp-combiner/uriPrefix": ["skill://"]}` returns only matching
+  entries, filtered before anything is sent. `mcp-combiner skills …` and the
+  Pi extension use it, so finding skills or widgets no longer pulls every
+  server's whole catalog. Other clients get the full list as before.
+
 ## [0.27.0-dev.8] — 2026-11-30
 
 ### Fixed

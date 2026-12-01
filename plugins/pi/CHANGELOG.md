@@ -6,6 +6,20 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- **Skills and widgets are found without listing every resource.** The
+  skills refresh asks the combiner for `skill://` resources only, and the
+  widget pass for `ui://` only (`_meta: {"dev.mcp-combiner/uriPrefix": …}`),
+  so a server with a huge catalog no longer costs megabytes per refresh.
+
+### Combiner
+
+- Large stdio replies are read in linear time; `resourceFilter` takes an
+  exclude list; see the combiner's changelog.
+
 ## [0.27.0-dev.8] - 2026-11-30
 
 ### Changed

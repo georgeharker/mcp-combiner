@@ -268,6 +268,39 @@ def _matches_any(name: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(name, p) for p in patterns)
 
 
+def _resource_filter(server: str, raw: Any) -> tuple[list[str], list[str]]:
+    """``(include, exclude)`` glob lists from a server's ``resourceFilter``: a
+    list (include), ``{"include": [...]}``, or ``{"exclude": [...]}``."""
+
+    def globs(value: Any, what: str) -> list[str]:
+        if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+            raise ValueError(f"server '{server}': resourceFilter{what} must be a list of globs")
+        return list(value)
+
+    if raw is None:
+        return [], []
+    if isinstance(raw, list):
+        return globs(raw, ""), []
+    if isinstance(raw, dict):
+        unknown = set(raw) - {"include", "exclude"}
+        if unknown:
+            raise ValueError(
+                f"server '{server}': resourceFilter takes 'include' or 'exclude', "
+                f"not {', '.join(sorted(unknown))}"
+            )
+        if "include" in raw and "exclude" in raw:
+            raise ValueError(
+                f"server '{server}': resourceFilter takes 'include' OR 'exclude', not both"
+            )
+        if "exclude" in raw:
+            return [], globs(raw["exclude"], ".exclude")
+        return globs(raw.get("include", []), ".include"), []
+    raise ValueError(
+        f"server '{server}': resourceFilter must be a list of globs, "
+        '{"include": [...]} or {"exclude": [...]}'
+    )
+
+
 class PermissionPolicy(BaseModel):
     """Per-call permission policy (config shape).
 
@@ -565,7 +598,13 @@ class ServerConfig(BaseModel):
     the server names it (templates: their URI template), e.g. ``["ui://*"]``
     keeps only interactive widgets — for a server that lists thousands of
     resources (one per metric) its tools already cover. Listing only: a
-    resource read by URI still works."""
+    resource read by URI still works. Config: a list, or ``{"include": [...]}``
+    (the same), or ``{"exclude": [...]}`` (see :attr:`resource_exclude`)."""
+
+    resource_exclude: list[str] = Field(default_factory=list)
+    """Glob patterns for resources (and templates) NOT to list; everything else
+    is. From ``"resourceFilter": {"exclude": [...]}``. Mutually exclusive with an
+    include list."""
 
     permissions: PermissionPolicy | None = None
     """Per-call permission policy for this server (overrides/extends the global
@@ -681,7 +720,9 @@ class ServerConfig(BaseModel):
         shared_server = data.get("sharedServer") or data.get("shared_server")
         external_server = data.get("externalServer") or data.get("external_server")
         tool_filter = data.get("toolFilter") or data.get("tool_filter") or []
-        resource_filter = data.get("resourceFilter") or data.get("resource_filter") or []
+        resource_filter, resource_exclude = _resource_filter(
+            name, data.get("resourceFilter", data.get("resource_filter"))
+        )
 
         return cls(
             name=name,
@@ -698,6 +739,7 @@ class ServerConfig(BaseModel):
             external_server=external_server,
             tool_filter=tool_filter,
             resource_filter=resource_filter,
+            resource_exclude=resource_exclude,
             permissions=PermissionPolicy.from_dict(data.get("permissions")),
             isolate=(None if data.get("isolate") is None else bool(data["isolate"])),
             protocol=_upstream_protocol(name, data.get("protocol")),

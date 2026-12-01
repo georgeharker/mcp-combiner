@@ -137,7 +137,12 @@ export async function activateNativeResources(
 ): Promise<string[]> {
     let resources: ResourceSummary[] = []
     try {
-        resources = filterInteractiveResources(await opts.connection.listResources(true), resolveFilter(opts.serverFilter))
+        // Only ui:// (interactive widgets), filtered combiner-side: this pass mustn't
+        // pull every server's whole catalog.
+        resources = filterInteractiveResources(
+            await opts.connection.listResourcesByPrefix(["ui://"]),
+            resolveFilter(opts.serverFilter),
+        )
     } catch (e) {
         // A pass stopped by dispose() or a newer pass fails here harmlessly
         // (e.g. "connect superseded"): not news.
