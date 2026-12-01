@@ -256,8 +256,10 @@ How each client gets them:
 copies carry an `.installed-by` marker: the combiner never touches a skill
 without one (your own), and it takes over a server's standalone copy of the
 same skill. Without the combiner, svg-mcp and cribsheet install their skills
-themselves (`svg-mcp skills install`, or their plugins' slash commands; for
-cribsheet see [The crib-memory skill](https://github.com/georgeharker/cribsheet#the-crib-memory-skill)). Details: [plugins/README.md](plugins/README.md#skills);
+themselves: see svg-mcp's
+[Installing the skill](https://github.com/georgeharker/svg-mcp#installing-the-skill-svg-mcp-without-mcp-combiner)
+and cribsheet's
+[The crib-memory skill](https://github.com/georgeharker/cribsheet#the-crib-memory-skill). Details: [plugins/README.md](plugins/README.md#skills);
 the convention servers follow:
 [docs/designs/skills-distribution.md](docs/designs/skills-distribution.md).
 
