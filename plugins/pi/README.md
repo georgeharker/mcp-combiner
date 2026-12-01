@@ -212,8 +212,22 @@ keeps registering on the same connection (tool_call gates that match the `mcp` t
 name keep working). See [`docs/call-chain.md`](./docs/call-chain.md) for the full
 layer map of a call.
 
-**`read_<resource>` tools** — one zero-parameter tool per MCP resource; interactive
-`mcp-app` resources are flagged and their `read_*` results append the combiner UI-host URL (`/ui/<token>/?resource=…`), auto-opened in the browser — the interactive widget runs combiner-side.
+**`read_<resource>` tools** — one zero-parameter tool per interactive (`ui://`,
+mcp-app) resource; its result appends the combiner UI-host URL
+(`/ui/<token>/?resource=…`), auto-opened in the browser — the interactive widget runs
+combiner-side. Other resources are read through Pi's built-in resource tools. Only
+`ui://` resources are asked for (filtered combiner-side), so a server with a large
+catalog isn't pulled just to find its widgets.
+
+**Skills** — servers that publish a skill (svg-mcp's `svg-authoring`, cribsheet's
+`crib-memory`) are loaded **live, in batches** as their servers come up: each skill the
+chat can see is read from the combiner (asking for `skill://` resources only), checked
+against its manifest's digests, cached under `$XDG_CACHE_HOME/mcp-combiner/pi-skills`,
+and listed to the model from the next turn, with no restart or `/reload`. Each is also
+a `/skill:<name>` command (autocompletes; refuses if its server has gone off for the
+chat). A skill Pi already loaded from disk under the same name wins, unless the
+combiner installed that copy. `/mcp-combiner skills` shows what's loaded, and why any
+skill isn't.
 
 **Interactive widgets (mcp-app)** — when a widget-bound tool result arrives (e.g.
 `todoist_find-tasks-by-date`), the combiner **holds the call in flight**: the
@@ -242,6 +256,7 @@ refreshed on connect/changes and every 30s; honest degradation when unreachable.
 | `enable` / `disable` / `restart-server <srv>` | Drive the combiner's meta-tools                              |
 | `collections`                                 | Each collection: on or off for this chat and for the combiner, and its servers |
 | `collection on\|off\|reset <name>`            | A collection on or off for this chat only, or back to the combiner's setting |
+| `skills`                                      | The combiner's skills loaded for this chat, their commands, and any that failed |
 | `system-prompt`                               | Show the injected directive                                  |
 | `install-config [path]`                       | Legacy: write the shared-`mcp.json` entry for pi-mcp-adapter |
 

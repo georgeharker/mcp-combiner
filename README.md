@@ -95,7 +95,10 @@ the same operations surface the Neovim plugin exposes:
 mcp-combiner start                     # launch the combiner via sharedserver, attached to this shell
 mcp-combiner stop                      # drop this shell's reference (decref)
 mcp-combiner restart                   # bounce the whole combiner process (like :MCPRestart)
-mcp-combiner status                    # glyph table: server, state, transport
+mcp-combiner status                    # glyph table: server, state, transport, its skill
+mcp-combiner skills list               # skills served, and where each is installed
+mcp-combiner skills status             # what `skills sync` would change
+mcp-combiner skills sync [--target claude|opencode|agents|all]   # install them
 mcp-combiner health --json             # raw /health payload
 mcp-combiner enable <server>           # mount + connect
 mcp-combiner disable <server>          # unmount + disconnect
@@ -170,6 +173,13 @@ from the CLI — or from another chat — by its `cc-<session-id>` token (see
 The read/drive verbs (`status`, `health`, `enable`, …) accept `--host`/`--port`
 (default `127.0.0.1:9741`) or `--url`, and `--json` for scripting.
 
+**Shutdown has a deadline.** A SIGTERM or SIGINT gives the combiner 10 s
+(`MCP_COMBINER_SHUTDOWN_DEADLINE`, seconds) to shut down gracefully; if it is
+still running then (a busy event loop, or an upstream that won't close), it
+runs the sharedserver cleanup and exits, so its port is released and the next
+`start` doesn't fail with "address already in use". That error, when it does
+happen, names the PID holding the port.
+
 > **Migration note:** the server is now started with an explicit `--mcp`
 > flag (`mcp-combiner --mcp --config … --port …`). The historical bare
 > `mcp-combiner --config …` invocation still serves, with a deprecation
@@ -221,6 +231,35 @@ knobs, troubleshooting) and the host-owned (`MCP_COMPANION_COMBINER_URL`)
 behaviour.
 
 ---
+
+### Skills
+
+An upstream server can publish a **skill**: a `SKILL.md` with its supporting
+files (the [Agent Skills](https://agentskills.io) layout), describing how to
+use that server well. svg-mcp publishes `svg-authoring`, cribsheet
+`crib-memory`. The combiner serves each one as resources under
+`skill://<server>/<name>/` (`SKILL.md`, `_manifest` with sha256 digests, and
+the files), filtered per chat like the server's tools, and answers the 2026
+revision's `skills/list` / `skills/get` from the same view.
+
+How each client gets them:
+
+| client | how | when a new skill appears |
+|---|---|---|
+| Pi (plugin) | loaded live, in batches as servers come up; listed to the model each turn; each one a `/skill:<name>` command | the next turn |
+| Claude Code (plugin) | `mcp-combiner skills sync` at session start, into its skills directory | the next session |
+| OpenCode (plugin) | the same, into `~/.config/opencode/skills` | the next session |
+| any client | `mcp-combiner skills sync --target … ` / `--dir …` by hand | after the client rescans |
+
+`mcp-combiner skills list` shows what's served and where it's installed;
+`/mcp-combiner skills` in Pi shows what's loaded for that chat. Installed
+copies carry an `.installed-by` marker: the combiner never touches a skill
+without one (your own), and it takes over a server's standalone copy of the
+same skill. Without the combiner, svg-mcp and cribsheet install their skills
+themselves (`svg-mcp skills install`, `crib skills install`, or their plugins'
+slash commands). Details: [plugins/README.md](plugins/README.md#skills);
+the convention servers follow:
+[docs/designs/skills-distribution.md](docs/designs/skills-distribution.md).
 
 ## MCP Server Config
 
@@ -304,6 +343,15 @@ or keep everything except one kind:
 ```json
 "some-docs-server": {"command": "…", "resourceFilter": {"exclude": ["docs://*"]}}
 ```
+
+**Listings are kept, not re-fetched per request.** The combiner fetches each
+server's resource, template and prompt lists once and keeps them until the
+server announces a change (`notifications/*/list_changed`) or reconnects;
+concurrent requests share one fetch, and a slow refresh serves the previous
+list meanwhile. A server that doesn't declare `listChanged` is re-read in the
+background when its list is over 30 minutes old: a server that changes its
+lists without announcing it looks stale until then. A listing slower than 2 s
+or larger than 5000 items is logged once, naming the server.
 
 `resourceFilter` narrows what clients see; the combiner still fetches the
 server's full list (once per change). If the server can stop listing them at
@@ -389,15 +437,30 @@ request to ride on.
 
 ### isolate — per-chat sessions
 
-By default every chat shares one persistent upstream connection to an HTTP/SSE
-server, and therefore one upstream `Mcp-Session-Id`. A _stateful_ server that
-keys state on the session — e.g. a server that tracks a "current document" —
-then sees all chats as the same session, so two concurrent chats clash.
+A chat's traffic to an upstream server can go over its own upstream session
+("isolated") or over one connection all chats share. Isolation matters for two
+reasons: a _stateful_ server that keys state on the session (a "current
+document", an open project) sees each chat separately instead of letting
+concurrent chats clash; and a handshake-era server's mid-call requests (an
+elicitation, a sampling or roots request) say nothing about which call they
+belong to, so the connection they arrive on is what identifies the chat.
 
-Set `"isolate": true` on such a server and the combiner opens a **separate
-upstream session per chat** (still one upstream server _instance_, shared
-transport). The server is handed a distinct, stable `Mcp-Session-Id` per chat
-and partitions its per-session state automatically — no clash.
+The defaults:
+
+| upstream | default | why |
+|---|---|---|
+| HTTP/SSE, handshake era | **isolated**: one upstream session per chat (one server instance) | cheap, and routes every mid-call request to its chat |
+| stdio, handshake era | **shared**: one subprocess for all chats | a process per chat breaks servers that hold something exclusive (an embedded database lock, a fixed port, a single app instance) |
+| either, 2026-07-28 revision | **never isolated** | the server manages sessions itself, and asks inside each call's own response |
+
+`"isolate": true` or `false` overrides the default for one server. On a
+**shared** connection the combiner still routes mid-call traffic where it can:
+over streamable HTTP each call's questions arrive on that call's own response
+stream, which the combiner tags with the call, and progress is always tied to
+its call. On a shared **stdio** connection, a mid-call question is declined
+(with a warning in the log) only while another chat's call to the same server
+is in flight: one pipe carries nothing that says which call it is for. Use
+`"isolate": true` for a stdio server that is safe to run once per chat.
 
 **One catalog, per-chat calls.** An isolated HTTP/SSE server's tools,
 resources, templates and prompts are the same for every chat, so the combiner
@@ -482,13 +545,13 @@ their downstream sessions, nvim binds, and the isolated live/parked tiers.
 
 `isolate` is tri-state:
 
-- **absent (default)** — off; all chats share one upstream session (or one
-  subprocess for stdio).
+- **absent (default)** — the default in the table above: per-chat sessions for
+  handshake-era HTTP/SSE servers, one shared subprocess for stdio.
 - **`true`** — on; per-chat upstream sessions (HTTP/SSE) or subprocesses
   (stdio). If the HTTP/SSE server uses `auth`/OAuth, the token is shared
   across the per-chat sessions, so it still authenticates once (no extra
   browser windows).
-- **`false`** — explicitly off (distinct from absent for layered overrides).
+- **`false`** — off; all chats share one upstream connection.
 
 ```jsonc
 "svg-mcp": {
