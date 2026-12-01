@@ -19,6 +19,7 @@ project:
     # non-recursive docs/*.md glob — but the README-linked design docs ARE
     # rendered (the docs harness link-checks READMEs against the render list):
     - docs/designs/interactive-resource-host.md
+    - docs/designs/skills-distribution.md # README-linked skills convention
     - plugins/pi/docs/adapter-design.md
     - plugins/pi/docs/call-chain.md # README-linked native-mode explainer
   # The project-config JSON Schema is linked from README.md and referenced by
