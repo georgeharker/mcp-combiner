@@ -529,6 +529,60 @@ class TestParseDiscover:
         assert await upstream_era.resolve("probe", srv) == "2026"
 
 
+class TestDiscoverProbeBounded:
+    """An auto upstream whose discover probe never completes is spoken to on
+    the handshake, promptly: a silent server, or one that keeps trickling
+    keep-alives (httpx's timeout is per read, so only a total bound stops it)."""
+
+    done: asyncio.Event
+
+    def setup_method(self) -> None:
+        self.done = asyncio.Event()  # handlers end once the probe resolved
+
+    @staticmethod
+    async def _serve(handler: Any) -> tuple[asyncio.Server, int]:
+        server = await asyncio.start_server(handler, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        return server, port
+
+    async def _resolve_within(self, port: int, bound: float) -> str:
+        srv = ServerConfig.from_dict("slow", {"url": f"http://127.0.0.1:{port}/mcp"})
+        started = asyncio.get_running_loop().time()
+        era = await upstream_era.resolve("slow", srv)
+        self.done.set()
+        assert asyncio.get_running_loop().time() - started < bound
+        return era
+
+    async def test_a_silent_server_falls_back_to_the_handshake(self) -> None:
+        async def silent(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await self.done.wait()
+            writer.close()
+
+        server, port = await self._serve(silent)
+        async with server:
+            assert await self._resolve_within(port, 5.0) == "legacy"
+
+    async def test_a_trickling_server_falls_back_to_the_handshake(self) -> None:
+        async def trickle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n"
+                b"transfer-encoding: chunked\r\n\r\n"
+            )
+            try:
+                while not self.done.is_set():
+                    writer.write(b"3\r\n:\n\n\r\n")  # an SSE comment: a keep-alive
+                    await writer.drain()
+                    await asyncio.sleep(0.5)
+            except ConnectionError:
+                pass
+            writer.close()
+
+        server, port = await self._serve(trickle)
+        async with server:
+            assert await self._resolve_within(port, 5.0) == "legacy"
+
+
 # ── an upstream that owns its sessions (mock --sessions) ──────────
 
 

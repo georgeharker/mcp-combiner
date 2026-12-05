@@ -15,6 +15,7 @@ pinned to ``"legacy"`` (or pin itself, as cribsheet does).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any, Literal
@@ -36,6 +37,7 @@ MODERN_CLIENT_MODE = "2026-07-28"
 
 #: An unreachable upstream holds up startup by at most this.
 _PROBE_TIMEOUT_S = 1.5
+_PROBE_TOTAL_S = 2 * _PROBE_TIMEOUT_S
 _eras: dict[str, Era] = {}
 
 
@@ -106,7 +108,10 @@ async def _decide(name: str, srv: ServerConfig) -> Era:
     if srv.transport is Transport.SSE:
         return "legacy"  # the SSE transport is handshake-era only
     try:
-        versions = await _discover(srv)
+        # Bound the whole probe, not only each read: httpx's timeout is per
+        # read, so a server that keeps trickling bytes (an SSE stream of
+        # keep-alives) would otherwise hold the mount indefinitely.
+        versions = await asyncio.wait_for(_discover(srv), timeout=_PROBE_TOTAL_S)
     except Exception as exc:  # noqa: BLE001 — unreachable/odd servers use the handshake
         logger.debug("Upstream '%s': server/discover probe failed (%s); handshake", name, exc)
         return "legacy"
