@@ -578,3 +578,22 @@ async def test_mock_widget_completes_the_mcp_apps_handshake(tmp_path: Path) -> N
     html = "".join(getattr(c, "text", "") for c in contents)
     assert "method: 'ui/notifications/initialized'" in html
     assert "method: 'notifications/initialized'" not in html
+
+
+def test_host_page_records_params_of_method_style_frames() -> None:
+    """A widget frame like {type, method, params} (the mock's delivery probe)
+    was recorded with params {} because only data.payload was read."""
+    from mcp_combiner.ui_host.templates import build_host_html
+
+    html = build_host_html(
+        session_token="s",
+        server_name="srv",
+        tool_name="ui://srv/srv/w",
+        tool_args={},
+        resource_meta={},
+        allow_attribute="",
+        sandbox_relay_port=1,
+        sandbox_proxy_path_query="/sandbox",
+    )
+    assert "const payload = data.payload ?? data.params ?? {};" in html
+    assert "method: data.method" in html

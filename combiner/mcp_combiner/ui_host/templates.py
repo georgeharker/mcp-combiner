@@ -510,10 +510,13 @@ def build_host_html(
         const {{ type: _, payload, ...directFields }} = data;
         await post("/proxy/ui/message", {{ type: msgType, ...directFields, ...(payload || {{}}) }}).catch(() => {{}});
       }} else if (!msgType.startsWith("ui-lifecycle-") && !msgType.startsWith("ui-message-")) {{
-        const payload = data.payload || {{}};
+        // Frames carry their details under payload (OpenAI-style) or params
+        // (MCP-style, with a method); keep whichever is there.
+        const payload = data.payload ?? data.params ?? {{}};
         await post("/proxy/ui/message", {{
           type: "intent",
           intent: msgType,
+          ...(typeof data.method === "string" ? {{ method: data.method }} : {{}}),
           params: payload,
         }}).catch(() => {{}});
       }}
