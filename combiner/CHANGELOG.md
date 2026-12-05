@@ -4,6 +4,15 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.27.2-dev.10] — 2026-12-05
+
+### Fixed
+
+- **The mock's test widget loads in a browser.** It finished its startup with
+  `notifications/initialized` instead of the MCP-apps
+  `ui/notifications/initialized`, so the widget page stayed on
+  "Loading UI..." and never received its data.
+
 ## [0.27.2-dev.9] — 2026-12-05
 
 ### Fixed
