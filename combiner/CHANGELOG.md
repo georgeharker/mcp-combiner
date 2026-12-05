@@ -4,6 +4,11 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.27.1] — 2026-12-04
+
+No combiner changes. The Pi extension moves to `@earendil-works/pi-mcp` 1.8.0
+(Pi 1.8); see `plugins/pi/CHANGELOG.md`.
+
 ## [0.27.0] — 2026-11-30
 
 The stable release of the 0.27.0-dev series; each dev entry below has the
