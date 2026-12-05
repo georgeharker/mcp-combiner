@@ -6,6 +6,10 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.27.2-dev.2] - 2026-12-05
+
+No extension changes; see the combiner's changelog (`clientProtocol`).
+
 ## [0.27.2-dev.1] - 2026-12-04
 
 ### Added
