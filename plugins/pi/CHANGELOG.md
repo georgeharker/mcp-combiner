@@ -6,6 +6,16 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- **`@earendil-works/pi-mcp` 1.8.0** (Pi 1.8). It can speak MCP 2026-07-28,
+  but only with servers that reject `initialize`, or when told to; the
+  combiner accepts `initialize`, so the extension's connection stays on the
+  handshake era for now. Pi still doesn't load skills from MCP itself, so the
+  extension keeps loading the combiner's skills.
+
 ## [0.27.0] - 2026-11-30
 
 The stable release of the 0.27.0-dev series; each dev entry below has the
