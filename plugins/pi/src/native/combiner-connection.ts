@@ -171,6 +171,15 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /** Build the tokened endpoint URL: <origin>/mcp/<token> (identical to client/connection.ts). */
+/** The text of a `notifications/message` log: its `data` as a string, or the
+ *  `msg` of the `{msg, extra}` object fastmcp 4's `ctx.info()` sends. */
+export function logMessageText(params: unknown): string | undefined {
+    const data = isRecord(params) ? params.data : undefined
+    if (typeof data === "string") return data
+    if (isRecord(data) && typeof data.msg === "string") return data.msg
+    return undefined
+}
+
 export function tokenedUrl(baseUrl: string, token: string): string {
     try {
         const u = new URL(baseUrl)
@@ -509,8 +518,8 @@ export class NativeCombinerConnection implements CombinerConnection {
             })
             // Widget hold announces its UI URL via a log notification mid-flight.
             client.onNotification("notifications/message", (params: unknown) => {
-                const data = (isRecord(params) ? params.data : undefined)
-                if (typeof data !== "string") return
+                const data = logMessageText(params)
+                if (data === undefined) return
                 const m = data.match(/Interactive UI ready: (\S+)/)
                 if (m) {
                     try {

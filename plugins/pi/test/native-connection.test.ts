@@ -226,3 +226,17 @@ describe("NativeCombinerConnection resource listing (issue #23)", () => {
         await conn.reset("test end")
     })
 })
+
+describe("logMessageText (widget URL announcements)", () => {
+    it("reads a plain string or fastmcp's {msg} object", async () => {
+        const { logMessageText } = await import("../src/native/combiner-connection.js")
+        expect(logMessageText({ level: "info", data: "Interactive UI ready: http://x/ui" })).toBe(
+            "Interactive UI ready: http://x/ui",
+        )
+        expect(logMessageText({ level: "info", data: { msg: "Interactive UI ready: http://y", extra: null } })).toBe(
+            "Interactive UI ready: http://y",
+        )
+        expect(logMessageText({ level: "info", data: { other: 1 } })).toBeUndefined()
+        expect(logMessageText(undefined)).toBeUndefined()
+    })
+})
