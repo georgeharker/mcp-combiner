@@ -298,3 +298,37 @@ class TestCrashSelfHealing:
             second = await _whoami(c)
         assert second["boot_count"] > first["boot_count"]
         assert second["pid"] != first["pid"]
+
+
+class TestReloadSharedServer:
+    @requires_sharedserver
+    async def test_a_changed_sharedserver_entry_remounts_on_reload(
+        self, procs: ProcFactory, tmp_path: Path
+    ) -> None:
+        """A reload re-mounts a changed sharedserver-backed entry the way boot
+        mounts it (it once failed with "stdio transport but no command")."""
+        tools_path = write_tools_spec(tmp_path / "tools.json", _SPEC)
+        port = free_port()
+        shared = procs.track_shared(unique_shared_name())
+        entry = sharedserver_mock_entry("mockup", shared, port)
+        shared_def = {
+            shared: sharedserver_def(shared, port, tools_path=tools_path, state_dir=tmp_path)
+        }
+        cfg = write_servers_config(
+            tmp_path / "servers.json", {"mockup": entry}, shared_servers=shared_def
+        )
+        combiner = await procs.start_combiner(cfg, env=FAST_TIMING_ENV)
+        await combiner.wait_server_state("mockup", ("ready",), timeout=60.0)
+
+        for change in ({"isolate": True}, {"disabled": True}, {"disabled": False}):
+            entry = {**entry, **change}
+            write_servers_config(
+                tmp_path / "servers.json", {"mockup": entry}, shared_servers=shared_def
+            )
+            async with Client(combiner.mcp_url, mode=CLIENT_CONNECT_MODE) as c:
+                said = await _text(c, "combiner__reload_config", {})
+            assert "changed=['mockup']" in said, said
+            if entry.get("disabled"):
+                continue
+            await combiner.wait_server_state("mockup", ("ready",), timeout=60.0)
+            assert await _call_until_ok(combiner, "mockup_greet", {"who": "r"}) == "Hello, r!"
