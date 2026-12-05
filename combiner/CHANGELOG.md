@@ -4,6 +4,16 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.27.2-dev.9] — 2026-12-05
+
+### Fixed
+
+- **A second widget in the same chat works.** The widget page's event stream
+  and its calls (Done, widget tool calls) looked up "the chat's only widget
+  session", so once a chat had opened two different widgets the second page
+  got refused: it showed "Connection lost" and Done did nothing. Each page now
+  finds its session by its own token.
+
 ## [0.27.2-dev.8] — 2026-12-05
 
 ### Fixed

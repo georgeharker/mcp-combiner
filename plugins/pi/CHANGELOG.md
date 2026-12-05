@@ -6,6 +6,13 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.27.2-dev.9] - 2026-12-05
+
+### Fixed
+
+- A second widget opened in the same chat no longer shows "Connection lost"
+  (a combiner fix; see the combiner changelog).
+
 ## [0.27.2-dev.8] - 2026-12-05
 
 ### Fixed
