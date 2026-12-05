@@ -1182,7 +1182,9 @@ call('ui/initialize', {
 }).then((r) => {
   log('handshake OK: ' + JSON.stringify(r).slice(0, 240), 'ok');
   stateEl.textContent = '(initialized)';
-  send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  // The MCP-apps name: the host's bridge waits for exactly this before it
+  // sends tool-input/tool-result (plain notifications/initialized is ignored).
+  send({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
 }).catch((e) => log('handshake FAILED: ' + JSON.stringify(e)));
 </script>
 </body></html>"""

@@ -563,3 +563,18 @@ def test_pages_find_their_session_when_a_chat_has_several_widgets() -> None:
     assert registry.by_session_token("chat-1", other_chat.session_token) is None
     assert registry.by_session_token("chat-1", "") is None
     assert registry.by_session_token("chat-1", "nope") is None
+
+
+async def test_mock_widget_completes_the_mcp_apps_handshake(tmp_path: Path) -> None:
+    """The host's bridge waits for ui/notifications/initialized before it sends
+    tool-input/tool-result. The mock widget sent plain notifications/initialized,
+    so a real browser sat on "Loading UI..." forever (route tests bypass the
+    browser and never noticed)."""
+    from mcp_combiner.mockserver import build_server
+
+    srv, _state = build_server("mock", "http", state_dir=tmp_path)
+    async with Client(srv) as client:
+        contents = await client.read_resource("ui://mock/widget")
+    html = "".join(getattr(c, "text", "") for c in contents)
+    assert "method: 'ui/notifications/initialized'" in html
+    assert "method: 'notifications/initialized'" not in html
