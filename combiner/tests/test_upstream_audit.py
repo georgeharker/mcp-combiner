@@ -46,10 +46,20 @@ def _chat(combiner: Any, name: str, **kw: Any) -> Client[Any]:
 async def test_a_cancelled_call_is_cancelled_upstream(procs: ProcFactory, tmp_path: Path) -> None:
     combiner = await _combiner(procs, tmp_path)
     async with _chat(combiner, "cancel") as c:
+        # Open the chat's upstream first: it is per-chat (isolate), so the first
+        # call spawns the mock. On a slow runner that alone outlasts the 0.5 s
+        # timeout below, which then fires before the call reaches the mock and
+        # leaves nothing upstream to cancel.
+        assert (await _observed(c))["cancelled"] == 0
         with pytest.raises(Exception):
             await c.call_tool("mockup_mock__wait", {"ms": 5000}, timeout=0.5)
-        await asyncio.sleep(0.5)
-        assert (await _observed(c))["cancelled"] == 1
+        cancelled = 0
+        for _ in range(40):
+            cancelled = (await _observed(c))["cancelled"]
+            if cancelled:
+                break
+            await asyncio.sleep(0.25)
+        assert cancelled == 1
 
 
 async def test_a_roots_change_reaches_the_chats_upstream(
