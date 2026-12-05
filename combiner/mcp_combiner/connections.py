@@ -633,6 +633,15 @@ class ConnectionManager:
         transient port conflict would kill the entire combiner process.
         """
         try:
+            if conn.srv.auth and conn.srv.url and not await _reachable(conn.srv.url):
+                # Never start the OAuth flow against a server that isn't there:
+                # the SDK's OAuth provider holds a lock across the flow, and a
+                # failed connect closes the flow from another task, leaving
+                # the lock held for good (python-sdk#2847). Every later attempt
+                # through this shared provider then waits forever, so a server
+                # that was down at startup never recovered. Fail this attempt
+                # plainly instead; the monitor retries it like any other.
+                raise ConnectionError(f"{conn.srv.url} is not reachable")
             # Use the cached auth so the primer and any per-chat isolated proxy
             # share one auth object (one OAuth flow, one refreshed token).
             client = _make_disconnected_client(
@@ -1082,6 +1091,18 @@ def _is_local_upstream(srv: ServerConfig) -> bool:
         return False
     host = urlparse(_interpolate_str(srv.url)).hostname or ""
     return host in ("127.0.0.1", "localhost", "::1")
+
+
+async def _reachable(url: str, timeout: float = 5.0) -> bool:
+    """Whether anything answers at *url*: any HTTP response counts (401, 404,
+    405 included); only a failed connection or a timeout doesn't. Sent with no
+    auth, so it can't touch an OAuth provider's state."""
+    try:
+        async with httpx2.AsyncClient(timeout=timeout) as http:
+            await http.get(url)
+    except httpx2.HTTPError:
+        return False
+    return True
 
 
 async def _first_contact(name: str, client: HttpClient) -> None:
