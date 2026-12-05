@@ -1489,8 +1489,15 @@ class TestAllowedToDisabledConversion:
             assert name in disabled
 
     def test_allowed_all_disables_none(self, client: TestClient) -> None:
-        """allowed_servers with all servers disables nothing."""
-        all_servers = ["everything", "disabled-server", "http-example", "sharedserver-example"]
+        """allowed_servers with all servers (the virtual neovim one too)
+        disables nothing."""
+        all_servers = [
+            "everything",
+            "disabled-server",
+            "http-example",
+            "sharedserver-example",
+            "neovim",
+        ]
         resp = client.post(
             "/sessions/test-session/filter",
             json={"allowed_servers": all_servers},
@@ -1498,6 +1505,32 @@ class TestAllowedToDisabledConversion:
         assert resp.status_code == 200
         data = resp.json()
         assert data["disabled_servers"] == []
+
+    def test_allowed_list_without_neovim_disables_it(self, client: TestClient) -> None:
+        """The virtual neovim server isn't in the config, so the allow-list
+        inversion skipped it and its tools leaked into every allow-listed chat."""
+        resp = client.post(
+            "/sessions/test-session/filter",
+            json={"allowed_servers": ["everything"]},
+        )
+        assert resp.status_code == 200
+        assert "neovim" in resp.json()["disabled_servers"]
+
+    def test_neovim_can_be_disabled_by_name(self, client: TestClient) -> None:
+        resp = client.post(
+            "/sessions/test-session/filter",
+            json={"disabled_servers": ["neovim"]},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["disabled_servers"] == ["neovim"]
+
+    def test_pending_token_allow_list_disables_neovim(self, client: TestClient) -> None:
+        resp = client.post(
+            "/sessions/token/tok-nvim/filter",
+            json={"allowed_servers": ["everything"]},
+        )
+        assert resp.status_code == 200
+        assert "neovim" in resp.json()["disabled_servers"]
 
     def test_allowed_invalid_type(self, client: TestClient) -> None:
         """allowed_servers must be a list."""

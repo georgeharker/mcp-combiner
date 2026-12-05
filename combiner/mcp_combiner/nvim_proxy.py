@@ -37,6 +37,8 @@ logger = logging.getLogger("mcp-combiner")
 
 # The virtual native server name and its tool-name prefix (FastMCP-style).
 _NVIM_SERVER = "neovim"
+#: The virtual server's name, as chat filters (allow/disable lists) use it.
+NVIM_SERVER = _NVIM_SERVER
 _NVIM_PREFIX = "neovim_"
 
 # Routing argument injected into every neovim tool so a caller can choose which

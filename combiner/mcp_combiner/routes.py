@@ -38,6 +38,16 @@ from mcp_combiner.toolcache import _notify_session_by_id, notify_chat_tools_chan
 logger = logging.getLogger("mcp-combiner")
 
 
+def _filterable_servers(config: CombinerConfig) -> set[str]:
+    """Server names a chat filter can allow or disable: the configured servers
+    and the virtual ``neovim`` server, which isn't in the config. Without it an
+    allow-list never disabled ``neovim`` and its tools leaked into every chat,
+    and ``disabled_servers: ["neovim"]`` was rejected as unknown."""
+    from mcp_combiner.nvim_proxy import NVIM_SERVER
+
+    return {s for s in config.servers if s != "_combiner"} | {NVIM_SERVER}
+
+
 def register_routes(
     combiner: FastMCP,
     config: CombinerConfig,
@@ -378,7 +388,7 @@ def register_routes(
                 return JSONResponse({"error": "allowed_servers must be a list"}, status_code=400)
             allowed_set = set(allowed)
             # Disable all servers not in allowed list (except _combiner meta-server)
-            disabled_list = [s for s in config.servers if s not in allowed_set and s != "_combiner"]
+            disabled_list = sorted(_filterable_servers(config) - allowed_set)
         elif disabled is None:
             disabled_list = []
         else:
@@ -388,7 +398,7 @@ def register_routes(
             return JSONResponse({"error": "disabled_servers must be a list"}, status_code=400)
 
         # Validate server names
-        unknown = [s for s in disabled_list if s not in config.servers]
+        unknown = [s for s in disabled_list if s not in _filterable_servers(config)]
         if unknown:
             return JSONResponse({"error": f"Unknown servers: {unknown}"}, status_code=400)
 
@@ -577,7 +587,7 @@ def register_routes(
                 return current
             if allowed is not None:
                 allowed_set = set(allowed)
-                d = {s for s in config.servers if s not in allowed_set and s != "_combiner"}
+                d = _filterable_servers(config) - allowed_set
                 return d if d else None
             if disabled_list is not None:
                 return set(disabled_list) if disabled_list else None
