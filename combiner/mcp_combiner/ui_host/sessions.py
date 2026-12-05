@@ -167,6 +167,21 @@ class UiSessionRegistry:
             return None
         return session
 
+    def by_session_token(self, token: str, session_token: str) -> UiSession | None:
+        """The chat's session whose page holds ``session_token``. The host page
+        authenticates every /events and /proxy request with it, and a chat may
+        have several widget sessions at once (one per resource), so the lookup
+        is by the page's token, not "the chat's only session"."""
+        import hmac
+
+        if not session_token:
+            return None
+        for (t, uri), session in list(self._sessions.items()):
+            if t != token or not hmac.compare_digest(session.session_token, session_token):
+                continue
+            return self.get(token, uri)
+        return None
+
     async def close_session(self, session: UiSession) -> None:
         # The session holds no connection anymore (per-request clients), so this
         # just evicts it from the registry.

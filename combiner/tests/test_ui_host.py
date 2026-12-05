@@ -543,3 +543,23 @@ def test_host_page_sends_its_tool_input_before_queued_results() -> None:
     flush = body.index("deliverToWidget(kind, payload)")
     assert own_input < flush
     assert 'item.kind === "tool-input"' in body[:own_input]
+
+
+def test_pages_find_their_session_when_a_chat_has_several_widgets() -> None:
+    """A chat can hold several widget sessions (one per resource). Each host
+    page authenticates /events and /proxy with its own session token; before
+    the fix the lookup only worked when the chat had exactly one session, so a
+    second widget's page got 401s ("Connection lost")."""
+    from mcp_combiner.ui_host.sessions import UiSessionRegistry
+
+    registry = UiSessionRegistry()
+    first = registry.get_or_create("chat-1", "ui://a/a/one")
+    second = registry.get_or_create("chat-1", "ui://b/b/two")
+    other_chat = registry.get_or_create("chat-2", "ui://a/a/one")
+
+    assert registry.by_session_token("chat-1", first.session_token) is first
+    assert registry.by_session_token("chat-1", second.session_token) is second
+    # A token is only good for its own chat, and an empty or unknown one fails.
+    assert registry.by_session_token("chat-1", other_chat.session_token) is None
+    assert registry.by_session_token("chat-1", "") is None
+    assert registry.by_session_token("chat-1", "nope") is None

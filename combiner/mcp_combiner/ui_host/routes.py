@@ -209,9 +209,8 @@ class UiHost:
             body = await request.json()
         except Exception:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
-        session_token = body.get("token", "")
-        session = self.registry.get(token)
-        if session is None or session.session_token != session_token:
+        session = self.registry.by_session_token(token, str(body.get("token", "")))
+        if session is None:
             return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401)
         return session, body
 
@@ -317,9 +316,8 @@ class UiHost:
         """Minimal SSE: keepalive + session-complete polling. Stage 2 replaces
         this with stream envelopes / result patches."""
         token = request.path_params["token"]
-        session_token = request.query_params.get("session", "")
-        session = self.registry.get(token)
-        if session is None or session.session_token != session_token:
+        session = self.registry.by_session_token(token, request.query_params.get("session", ""))
+        if session is None:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
 
         async def stream() -> AsyncIterator[str]:
