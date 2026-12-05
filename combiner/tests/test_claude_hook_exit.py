@@ -15,6 +15,12 @@ import pytest
 HOOK = Path(__file__).resolve().parents[2] / "plugins" / "claude" / "hooks" / "start.sh"
 TRAP_LINE = "trap _on_exit EXIT"
 
+# The hook lives in the repository's plugins/, outside the combiner package: a build
+# that has only the combiner (the Nix flake's sandbox) has nothing to test here.
+pytestmark = pytest.mark.skipif(
+    not HOOK.exists(), reason="plugins/claude/hooks/start.sh isn't in this tree"
+)
+
 
 def _prelude() -> str:
     text = HOOK.read_text()
