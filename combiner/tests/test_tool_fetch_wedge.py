@@ -61,10 +61,15 @@ def _context() -> MagicMock:
     return ctx
 
 
-def _hung_fetch(gate: asyncio.Event) -> CallNext[Any, Sequence[Tool]]:
-    """A ``call_next`` that hangs on *gate* (never set) — the wedged fetch."""
+def _hung_fetch(
+    gate: asyncio.Event, entered: asyncio.Event | None = None
+) -> CallNext[Any, Sequence[Tool]]:
+    """A ``call_next`` that hangs on *gate* (never set) — the wedged fetch.
+    Sets *entered*, if given, once the fetch has actually started."""
 
     async def fetch(context: MiddlewareContext[Any]) -> Sequence[Tool]:
+        if entered is not None:
+            entered.set()
         await gate.wait()
         return []
 
@@ -196,10 +201,12 @@ class TestFetchOwnerBound:
         """An owner cancelled mid-fetch (client went away) releases its joiners."""
         mw = srv.ToolProcessingMiddleware()
         gate = asyncio.Event()
-        hung = _hung_fetch(gate)
+        entered = asyncio.Event()
+        hung = _hung_fetch(gate, entered)
         owner = asyncio.create_task(mw.on_list_tools(_context(), hung))
-        for _ in range(20):
-            await asyncio.sleep(0)
+        # Wait until the owner is really parked in the hung fetch (a fixed
+        # count of sleep(0) yields wasn't always enough on a slow CI runner).
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
         joiner = asyncio.create_task(mw.on_list_tools(_context(), hung))
         for _ in range(20):
             await asyncio.sleep(0)  # the joiner piles onto the pending future
