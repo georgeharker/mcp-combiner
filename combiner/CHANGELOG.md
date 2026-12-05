@@ -4,6 +4,19 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.27.2-dev.8] — 2026-12-05
+
+### Fixed
+
+- **Widgets no longer get stuck on their loading spinner.** The host page sent
+  its own `tool-input` after the queued tool result whenever the widget booted
+  after the result had arrived (common for large widgets and over the
+  tailnet). Widgets reset to loading on `tool-input`, so the rendered data was
+  wiped (the Todoist task list spun forever). The page's input now goes first,
+  and only when the stream hasn't queued one.
+- A held call's widget now receives the call's own arguments as its
+  `tool-input`, instead of `{}`.
+
 ## [0.27.2-dev.7] — 2026-12-05
 
 ### Changed
