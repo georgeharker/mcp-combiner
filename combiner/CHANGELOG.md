@@ -4,6 +4,25 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [Unreleased]
+
+### Changed
+
+- **Protocol settings are named by behaviour**: `auto` (both revisions),
+  `stateful` (the `initialize` handshake only), `stateless` (2026-07-28 only;
+  `2026-07-28` is accepted too). This applies to a server's `protocol` and to
+  the top-level `clientProtocol` / `MCP_COMBINER_CLIENT_PROTOCOL`. A server's
+  0.27 values `legacy` and `2026` are still read, with a warning;
+  `clientProtocol: "handshake"` (dev builds only) is gone.
+- The startup log says `stateful (handshake)` or `stateless (2026-07-28)` for
+  each upstream.
+
+### Added
+
+- **`clientProtocol: "stateless"`** offers only 2026-07-28: the combiner refuses
+  `initialize`, so handshake-only clients (the Neovim plugin, OpenCode) can't
+  connect.
+
 ## [0.27.2-dev.6] — 2026-12-05
 
 No combiner changes. The Pi extension falls back to the handshake when a

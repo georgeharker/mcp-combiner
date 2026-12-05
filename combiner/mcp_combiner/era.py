@@ -35,19 +35,23 @@ from mcp.types import DiscoverResult, RequestParams, ServerCapabilities
 logger = logging.getLogger("mcp-combiner")
 
 #: What the combiner offers its clients, overriding the config's
-#: ``clientProtocol``: ``handshake`` or ``auto``.
+#: ``clientProtocol``: ``auto``, ``stateful`` or ``stateless`` (or ``2026-07-28``).
 CLIENT_PROTOCOL_ENV = "MCP_COMBINER_CLIENT_PROTOCOL"
 
 
 def client_protocol() -> str:
-    """What the combiner offers its clients: ``"handshake"`` or ``"auto"``
-    (2026-07-28 too). ``MCP_COMBINER_CLIENT_PROTOCOL`` wins, then the config's
-    top-level ``clientProtocol``; the default is ``auto``."""
-    env = os.environ.get(CLIENT_PROTOCOL_ENV, "").strip().lower()
-    if env in ("handshake", "auto"):
-        return env
+    """What the combiner offers its clients: ``"auto"`` (both revisions),
+    ``"stateful"`` (the initialize handshake only) or ``"stateless"`` (the
+    2026-07-28 revision only). ``MCP_COMBINER_CLIENT_PROTOCOL`` wins, then the
+    config's top-level ``clientProtocol``; the default is ``auto``."""
+    from mcp_combiner.config import parse_protocol_mode
+
+    env = os.environ.get(CLIENT_PROTOCOL_ENV, "").strip()
     if env:
-        logger.warning("%s=%r isn't handshake or auto; ignored", CLIENT_PROTOCOL_ENV, env)
+        try:
+            return parse_protocol_mode(env, CLIENT_PROTOCOL_ENV)
+        except ValueError as exc:
+            logger.warning("%s; ignored", exc)
     from mcp_combiner.runtime import RUNTIME
 
     if RUNTIME.config is not None:
@@ -57,7 +61,12 @@ def client_protocol() -> str:
 
 def offers_2026_era() -> bool:
     """Whether the combiner offers the 2026-07-28 revision to its clients."""
-    return client_protocol() == "auto"
+    return client_protocol() != "stateful"
+
+
+def refuses_handshake() -> bool:
+    """Whether the combiner refuses the initialize handshake (``stateless``)."""
+    return client_protocol() == "stateless"
 
 
 async def _handshake_only_discover(

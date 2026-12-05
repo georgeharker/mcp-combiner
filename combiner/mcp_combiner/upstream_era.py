@@ -70,7 +70,12 @@ async def resolve(name: str, srv: ServerConfig) -> Era:
     previous = _eras.get(name)
     _eras[name] = era
     if era != previous:
-        logger.info("Upstream '%s': %s protocol (setting %r)", name, era, srv.protocol)
+        logger.info(
+            "Upstream '%s': %s protocol (setting %r)",
+            name,
+            "stateless (2026-07-28)" if era == "2026" else "stateful (handshake)",
+            srv.protocol,
+        )
     if era == "2026" and srv.isolate:
         logger.warning(
             "Upstream '%s' speaks the 2026-07-28 revision: it handles its own sessions, "
@@ -90,9 +95,9 @@ async def resolve(name: str, srv: ServerConfig) -> Era:
 
 
 async def _decide(name: str, srv: ServerConfig) -> Era:
-    if srv.protocol == "legacy":
+    if srv.protocol == "stateful":
         return "legacy"
-    if srv.protocol == "2026":
+    if srv.protocol == "stateless":
         return "2026"
     if srv.transport not in (Transport.HTTP, Transport.SSE) or not srv.url:
         return "legacy"  # stdio: probing would mean spawning it

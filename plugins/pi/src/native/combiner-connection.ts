@@ -51,8 +51,9 @@ export type ResolvedConnection = {
     /** Explicit token already present in the configured URL path (user override). */
     urlToken?: string
     /** MCP revision: "auto" (2026-07-28 if the combiner offers it, else the
-     *  handshake), "2026-07-28", or "handshake". Default "auto". */
-    protocol?: "auto" | "2026-07-28" | "handshake"
+     *  handshake), "stateless" (2026-07-28 only), or "stateful" (the handshake
+     *  only). Default "auto". */
+    protocol?: "auto" | "stateful" | "stateless"
 }
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "failed"
@@ -398,9 +399,9 @@ export class NativeCombinerConnection implements CombinerConnection {
     }
     private async pickProtocol(url: URL, bearer: string | undefined): Promise<"auto" | "2026-07-28"> {
         const mode = this.conn.protocol ?? "auto"
-        // "2026-07-28" means only that revision: never falls back.
-        if (mode === "2026-07-28") return "2026-07-28"
-        if (mode === "handshake") return "auto" // pi-mcp's auto starts with initialize
+        // "stateless" means only that revision: never falls back.
+        if (mode === "stateless") return "2026-07-28"
+        if (mode === "stateful") return "auto" // pi-mcp's auto starts with initialize
         let offered = this.discovered.get(this.conn.baseUrl)
         if (offered === undefined) {
             offered = this.transportFactory ? false : await offers2026(url, bearer)
@@ -538,7 +539,7 @@ export class NativeCombinerConnection implements CombinerConnection {
                 return await attemptWith(protocol)
             } catch (e) {
                 // "auto" is both: a 2026 connect that fails is retried at once on the
-                // handshake. A forced "2026-07-28" fails as is.
+                // handshake. A forced "stateless" fails as is.
                 const mode = this.conn.protocol ?? "auto"
                 if (
                     mode === "auto" &&

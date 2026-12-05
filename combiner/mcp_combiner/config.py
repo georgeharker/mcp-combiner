@@ -620,10 +620,11 @@ class ServerConfig(BaseModel):
       connected on that revision over one shared connection, and ``isolate``
       is ignored. Otherwise — and for servers that can't be probed (stdio,
       OAuth, unreachable) — the ``initialize`` handshake.
-    - ``"legacy"``: always the handshake (stateful ``Mcp-Session-Id``; isolation
-      and resume apply). Use for a server that answers discover with 2026 but
-      keeps per-connection state (every mcp 2 server does by default).
-    - ``"2026"``: always the 2026-07-28 revision.
+    - ``"stateful"``: always the ``initialize`` handshake (``Mcp-Session-Id``;
+      isolation and resume apply). Use for a server that answers discover with
+      2026 but keeps per-connection state.
+    - ``"stateless"`` (or ``"2026-07-28"``): always the 2026-07-28 revision.
+    The 0.27 names ``"legacy"`` and ``"2026"`` are still read, with a warning.
     """
 
     isolate: bool | None = None
@@ -800,21 +801,39 @@ class HealthResponse(BaseModel):
     pending_oauth: list[str] = Field(default_factory=list)
 
 
-UpstreamProtocol = Literal["auto", "legacy", "2026"]
-UPSTREAM_PROTOCOLS: tuple[UpstreamProtocol, ...] = ("auto", "legacy", "2026")
+#: The protocol values, used for both a server's ``protocol`` and the
+#: top-level ``clientProtocol``: ``auto`` (both revisions), ``stateful`` (the
+#: initialize handshake only), ``stateless`` (the 2026-07-28 revision only).
+ProtocolMode = Literal["auto", "stateful", "stateless"]
+PROTOCOL_MODES: tuple[ProtocolMode, ...] = ("auto", "stateful", "stateless")
+UpstreamProtocol = ProtocolMode
+UPSTREAM_PROTOCOLS = PROTOCOL_MODES
+#: Accepted spellings: the version string, and (a server's protocol only) the
+#: names 0.27 shipped, which warn.
+_PROTOCOL_SYNONYMS: dict[str, ProtocolMode] = {"2026-07-28": "stateless"}
+_DEPRECATED_UPSTREAM: dict[str, ProtocolMode] = {"legacy": "stateful", "2026": "stateless"}
+
+
+def parse_protocol_mode(raw: object, where: str, *, allow_deprecated: bool = False) -> ProtocolMode:
+    """A protocol setting: ``auto`` / ``stateful`` / ``stateless`` (or ``2026-07-28``)."""
+    if isinstance(raw, str):
+        value = raw.strip().lower()
+        if value in PROTOCOL_MODES:
+            return value  # type: ignore[return-value]
+        if value in _PROTOCOL_SYNONYMS:
+            return _PROTOCOL_SYNONYMS[value]
+        if allow_deprecated and value in _DEPRECATED_UPSTREAM:
+            mode = _DEPRECATED_UPSTREAM[value]
+            logger.warning("%s: %r is deprecated; use %r", where, raw, mode)
+            return mode
+    raise ValueError(f"{where} must be auto, stateful or stateless (or 2026-07-28); got {raw!r}")
 
 
 def _upstream_protocol(server_name: str, raw: object) -> UpstreamProtocol:
     """A server's ``protocol`` setting (absent = ``"auto"``)."""
     if raw is None:
         return "auto"
-    for choice in UPSTREAM_PROTOCOLS:
-        if raw == choice:
-            return choice
-    raise ValueError(
-        f"Server '{server_name}': protocol must be one of {', '.join(UPSTREAM_PROTOCOLS)}; "
-        f"got {raw!r}"
-    )
+    return parse_protocol_mode(raw, f"Server '{server_name}': protocol", allow_deprecated=True)
 
 
 AuthPrompt = Literal["elicit", "browser", "both"]
@@ -1264,11 +1283,11 @@ class CombinerConfig(BaseModel):
     server overrides it.  ``None`` (default) means **off** — no gate, identical
     to pre-feature behavior.  See :class:`PermissionPolicy`."""
     #: Which MCP revisions the combiner offers its clients (top-level
-    #: ``"clientProtocol"``): ``"auto"`` (default) the 2026-07-28 revision as
-    #: well as the handshake, each client picking; ``"handshake"`` only the
-    #: initialize handshake.
+    #: ``"clientProtocol"``): ``"auto"`` (default) both, each client picking;
+    #: ``"stateful"`` only the initialize handshake; ``"stateless"`` (or
+    #: ``"2026-07-28"``) only the 2026-07-28 revision (initialize refused).
     #: ``MCP_COMBINER_CLIENT_PROTOCOL`` overrides it.
-    client_protocol: Literal["handshake", "auto"] = "auto"
+    client_protocol: ProtocolMode = "auto"
     #: Collections that LOADED on this machine (their ``when`` matched), by name.
     collections: dict[str, CollectionConfig] = Field(default_factory=dict)
     config_path: str = ""
@@ -1385,11 +1404,7 @@ class CombinerConfig(BaseModel):
             )
         web_auth = WebAuthConfig.from_dict(raw_web_auth or {})
 
-        client_protocol = raw.get("clientProtocol", "auto")
-        if client_protocol not in ("handshake", "auto"):
-            raise ValueError(
-                f'clientProtocol must be "handshake" or "auto"; got {client_protocol!r}'
-            )
+        client_protocol = parse_protocol_mode(raw.get("clientProtocol", "auto"), "clientProtocol")
 
         return cls(
             servers=servers,

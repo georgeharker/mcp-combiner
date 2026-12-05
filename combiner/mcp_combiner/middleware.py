@@ -231,6 +231,27 @@ class ToolProcessingMiddleware(Middleware):
                 pass  # Session not yet established
         return await call_next(context)
 
+    async def on_initialize(
+        self,
+        context: MiddlewareContext[mt.InitializeRequest],
+        call_next: CallNext[mt.InitializeRequest, mt.InitializeResult | None],
+    ) -> mt.InitializeResult | None:
+        """``clientProtocol: stateless``: the initialize handshake is refused."""
+        from mcp_combiner.era import CLIENT_PROTOCOL_ENV, refuses_handshake
+
+        if refuses_handshake():
+            from mcp.shared.exceptions import MCPError
+            from mcp_types import INVALID_REQUEST
+
+            raise MCPError(
+                code=INVALID_REQUEST,
+                message=(
+                    "this combiner speaks only the stateless MCP revision (2026-07-28); "
+                    f"initialize is refused (clientProtocol / {CLIENT_PROTOCOL_ENV}: stateless)"
+                ),
+            )
+        return await call_next(context)
+
     async def on_list_tools(
         self,
         context: MiddlewareContext[mt.ListToolsRequest],

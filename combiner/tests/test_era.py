@@ -93,7 +93,7 @@ async def test_by_default_an_auto_client_negotiates_2026(
 async def test_client_protocol_handshake_opts_out(procs: ProcFactory, tmp_path: Path) -> None:
     config = write_servers_config(tmp_path / "servers.json", {})
     raw = json.loads(config.read_text())
-    raw["clientProtocol"] = "handshake"
+    raw["clientProtocol"] = "stateful"
     config.write_text(json.dumps(raw))
     combiner = await procs.start_combiner(config, env={CLIENT_PROTOCOL_ENV: ""})
     async with Client(combiner.mcp_url) as client:
@@ -105,7 +105,7 @@ def test_client_protocol_must_be_handshake_or_auto(tmp_path: Path) -> None:
     from mcp_combiner.config import CombinerConfig
 
     config = tmp_path / "servers.json"
-    config.write_text(json.dumps({"mcpServers": {}, "clientProtocol": "2026"}))
+    config.write_text(json.dumps({"mcpServers": {}, "clientProtocol": "2026"}))  # not a mode
     with pytest.raises(ValueError, match="clientProtocol"):
         CombinerConfig.load(str(config))
 
@@ -280,13 +280,15 @@ class TestHeldCalls:
 
 
 class TestUpstreamEraDecision:
-    """What protocol: auto/legacy/2026 resolves to without any probe."""
+    """What protocol: auto/stateful/stateless resolves to without any probe."""
 
     async def test_explicit_settings_win(self) -> None:
         legacy = ServerConfig.from_dict(
-            "a", {"url": "http://127.0.0.1:1/mcp", "protocol": "legacy"}
+            "a", {"url": "http://127.0.0.1:1/mcp", "protocol": "stateful"}
         )
-        modern = ServerConfig.from_dict("b", {"url": "http://127.0.0.1:1/mcp", "protocol": "2026"})
+        modern = ServerConfig.from_dict(
+            "b", {"url": "http://127.0.0.1:1/mcp", "protocol": "stateless"}
+        )
         assert await upstream_era.resolve("a", legacy) == "legacy"
         assert await upstream_era.resolve("b", modern) == "2026"
         assert upstream_era.client_mode("b") == upstream_era.MODERN_CLIENT_MODE
@@ -298,8 +300,10 @@ class TestUpstreamEraDecision:
         REGISTRY.restore_parked("e26", "tok-stale", parked)
         REGISTRY.restore_parked("eleg", "tok-stale", parked)
         try:
-            modern = ServerConfig.from_dict("e26", {"url": "http://x/mcp", "protocol": "2026"})
-            legacy = ServerConfig.from_dict("eleg", {"url": "http://x/mcp", "protocol": "legacy"})
+            modern = ServerConfig.from_dict(
+                "e26", {"url": "http://x/mcp", "protocol": "2026-07-28"}
+            )
+            legacy = ServerConfig.from_dict("eleg", {"url": "http://x/mcp", "protocol": "stateful"})
             await upstream_era.resolve("e26", modern)
             await upstream_era.resolve("eleg", legacy)
             assert REGISTRY.pop_parked("e26", "tok-stale") is None
@@ -342,7 +346,8 @@ async def _reverse_combiner(
 
 def _upstream_era_logged(tmp_path: Path) -> str:
     text = (tmp_path / "combiner.log").read_text()
-    found = [era for era in ("2026", "legacy") if f"Upstream 'mockup': {era} protocol" in text]
+    labels = {"2026": "stateless (2026-07-28)", "legacy": "stateful (handshake)"}
+    found = [era for era, label in labels.items() if f"Upstream 'mockup': {label} protocol" in text]
     assert len(found) == 1, found
     return found[0]
 
@@ -423,7 +428,7 @@ class TestReverseBridge:
     async def test_protocol_legacy_overrides_a_2026_upstream(
         self, procs: ProcFactory, tmp_path: Path
     ) -> None:
-        await _reverse_combiner(procs, tmp_path, mock_offers_2026=True, protocol="legacy")
+        await _reverse_combiner(procs, tmp_path, mock_offers_2026=True, protocol="stateful")
         assert _upstream_era_logged(tmp_path) == "legacy"
 
     async def test_health_checks_keep_a_2026_upstream_connected(
@@ -442,7 +447,7 @@ class TestReverseBridge:
         await combiner.wait_server_state("mockup", ("ready",))
         await asyncio.sleep(5)  # five health intervals at FAST_TIMING_ENV
         log = (tmp_path / "combiner.log").read_text()
-        assert "Upstream 'mockup': 2026 protocol" in log
+        assert "Upstream 'mockup': stateless (2026-07-28) protocol" in log
         misses = [line for line in log.splitlines() if "Health-check" in line]
         assert not misses, misses[:3]
         assert "Reconnecting to 'mockup'" not in log
@@ -454,7 +459,9 @@ class TestReverseBridge:
     ) -> None:
         """cribsheet's shape: discover lists nothing, yet a forced 2026 entry
         connects on that revision (the pin only steers auto-negotiation)."""
-        combiner = await _reverse_combiner(procs, tmp_path, mock_offers_2026=False, protocol="2026")
+        combiner = await _reverse_combiner(
+            procs, tmp_path, mock_offers_2026=False, protocol="stateless"
+        )
         assert _upstream_era_logged(tmp_path) == "2026"
 
         async def answer(message: str, response_type: Any, params: Any, context: object) -> Any:
@@ -608,7 +615,7 @@ class TestSessionOwningUpstream:
         """Control: the same server forced to the handshake keeps state per
         chat without an id (isolate applies again)."""
         combiner = await _reverse_combiner(
-            procs, tmp_path, mock_offers_2026=True, protocol="legacy", sessions=True
+            procs, tmp_path, mock_offers_2026=True, protocol="stateful", sessions=True
         )
         assert _upstream_era_logged(tmp_path) == "legacy"
         one = Client(f"{combiner.mcp_url}/chat-leg-0001", mode=CLIENT_CONNECT_MODE)
@@ -762,9 +769,9 @@ class TestResourceInterest:
     ("config_value", "env_value", "expected"),
     [
         (None, None, "auto"),
-        ("handshake", None, "handshake"),
-        ("auto", "handshake", "handshake"),
-        ("handshake", "auto", "auto"),
+        ("stateful", None, "stateful"),
+        ("auto", "stateful", "stateful"),
+        ("stateful", "auto", "auto"),
         ("auto", "nonsense", "auto"),
     ],
     ids=[
@@ -777,7 +784,7 @@ class TestResourceInterest:
 )
 def test_client_protocol_precedence(
     monkeypatch: pytest.MonkeyPatch,
-    config_value: Literal["handshake", "auto"] | None,
+    config_value: Literal["auto", "stateful", "stateless"] | None,
     env_value: str | None,
     expected: str,
 ) -> None:
@@ -792,3 +799,40 @@ def test_client_protocol_precedence(
     else:
         monkeypatch.setenv(CLIENT_PROTOCOL_ENV, env_value)
     assert era.client_protocol() == expected
+
+
+def test_protocol_values_and_synonyms() -> None:
+    from mcp_combiner.config import ServerConfig, parse_protocol_mode
+
+    for raw, mode in (
+        ("auto", "auto"),
+        ("stateful", "stateful"),
+        ("stateless", "stateless"),
+        ("2026-07-28", "stateless"),
+        ("Stateless", "stateless"),
+    ):
+        assert parse_protocol_mode(raw, "x") == mode
+    for bad in ("handshake", "2026", "legacy", "", 1):
+        with pytest.raises(ValueError):
+            parse_protocol_mode(bad, "x")
+    # A server's protocol still reads the 0.27 names, with a warning.
+    old = ServerConfig.from_dict("old", {"url": "http://x/mcp", "protocol": "legacy"})
+    assert old.protocol == "stateful"
+    assert (
+        ServerConfig.from_dict("o2", {"url": "http://x/mcp", "protocol": "2026"}).protocol
+        == "stateless"
+    )
+
+
+async def test_client_protocol_stateless_refuses_initialize(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    config = write_servers_config(tmp_path / "servers.json", {})
+    combiner = await procs.start_combiner(config, env={CLIENT_PROTOCOL_ENV: "stateless"})
+    async with Client(combiner.mcp_url) as modern:
+        assert modern.protocol_version in MODERN_PROTOCOL_VERSIONS
+    from mcp_combiner.runtime import CLIENT_CONNECT_MODE
+
+    with pytest.raises(Exception, match="stateless|initialize"):
+        async with Client(combiner.mcp_url, mode=CLIENT_CONNECT_MODE):
+            pass

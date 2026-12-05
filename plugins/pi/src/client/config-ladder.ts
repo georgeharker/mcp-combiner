@@ -34,13 +34,18 @@ export type CombinerBlock = {
 }
 
 /** Which MCP revision the extension speaks to the combiner: "auto" (default:
- *  both: 2026-07-28 when the combiner offers it, else the handshake, and the
- *  handshake if a 2026 connect fails), "2026-07-28" (only that revision; no
- *  fallback), or "handshake" (only the stateful initialize handshake). */
-export type CombinerProtocol = "auto" | "2026-07-28" | "handshake"
+ *  both: the stateless 2026-07-28 revision when the combiner offers it, else
+ *  the stateful handshake, and the handshake if a stateless connect fails),
+ *  "stateless" (only 2026-07-28; no fallback), or "stateful" (only the
+ *  initialize handshake). "2026-07-28" is accepted for "stateless". */
+export type CombinerProtocol = "auto" | "stateful" | "stateless"
 
 export function asProtocol(value: unknown): CombinerProtocol | undefined {
-    return value === "auto" || value === "2026-07-28" || value === "handshake" ? value : undefined
+    if (typeof value !== "string") return undefined
+    const v = value.trim().toLowerCase()
+    if (v === "auto" || v === "stateful" || v === "stateless") return v
+    if (v === "2026-07-28") return "stateless"
+    return undefined
 }
 
 export type CombinerEntry = {

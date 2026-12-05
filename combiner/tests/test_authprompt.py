@@ -487,9 +487,9 @@ class TestCombinerPublicUrlFlow:
         """auto can't probe an OAuth server (it would be refused), so 2026 is
         forced: authorization still runs, and calls then ride the 2026 era."""
         mock = await oauth_mock()
-        mcp_url = await self._start(procs, mock, tmp_path, protocol="2026")
+        mcp_url = await self._start(procs, mock, tmp_path, protocol="stateless")
         log = (tmp_path / "combiner.log").read_text()
-        assert "Upstream 'mock': 2026 protocol (setting '2026')" in log
+        assert "Upstream 'mock': stateless (2026-07-28) protocol (setting 'stateless')" in log
         notes = _Notifications()
 
         async def answer(

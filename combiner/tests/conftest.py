@@ -381,7 +381,7 @@ class ProcFactory:
             # "auto" would otherwise negotiate 2026 now that the combiner offers
             # it by default. A test sets MCP_COMBINER_CLIENT_PROTOCOL itself
             # ("auto", or "" to use the config / built-in default).
-            env={**os.environ, "MCP_COMBINER_CLIENT_PROTOCOL": "handshake", **(env or {})},
+            env={**os.environ, "MCP_COMBINER_CLIENT_PROTOCOL": "stateful", **(env or {})},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )

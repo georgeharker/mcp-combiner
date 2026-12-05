@@ -48,9 +48,10 @@ export type CombinerSettings = {
     warnLargeDirectExposure: boolean
     /** Explicit combiner base URL (e.g. "http://127.0.0.1:9741/mcp"). Env wins. */
     url?: string
-    /** MCP revision to speak to the combiner: "auto" (the handshake) or
-     *  "2026-07-28" (needs the combiner to offer it). Env PI_MCP_COMBINER_PROTOCOL
-     *  wins; the mcp.json combiner entry's `protocol` is used when neither is set. */
+    /** MCP revision to speak to the combiner: "auto" (both), "stateless"
+     *  (2026-07-28 only; "2026-07-28" also accepted) or "stateful" (the
+     *  handshake only). Env PI_MCP_COMBINER_PROTOCOL wins; the mcp.json
+     *  combiner entry's `protocol` is used when neither is set. */
     protocol?: CombinerProtocol
     /** Notify (vs stderr-only) for connection lifecycle messages. */
     notify: boolean

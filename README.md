@@ -320,7 +320,7 @@ format is supported:
 | `permissions`  | `object`           | Opt-in per-call allow/deny/elicit policy for this server's tools — see [Combiner-side tool-call permissions](#combiner-side-tool-call-permissions) |
 | `isolate`      | `boolean`          | Give each chat its own upstream MCP session (HTTP/SSE) or subprocess (stdio) — see [isolate](#isolate--per-chat-sessions)                          |
 | `externalServer` | `string`         | Name of an `externalServers` entry — a non-owned process (e.g. a `docker run` container) — see [externalServer](#externalserver--non-owned-processes)                                                           |
-| `protocol`     | `string`           | `auto` (default), `legacy` or `2026` — which MCP protocol revision the combiner speaks to this server; see [protocol](#protocol--which-mcp-revision-to-speak-upstream) |
+| `protocol`     | `string`           | `auto` (default), `stateful` or `stateless` (or `2026-07-28`) — which MCP protocol revision the combiner speaks to this server; see [protocol](#protocol--which-mcp-revision-to-speak-upstream) |
 
 ### Large lists: paging and resourceFilter
 
@@ -380,10 +380,13 @@ stands alone; a server that keeps state takes an explicit session id on its tool
   own sessions and is spoken to on that revision over one shared connection —
   `isolate` is ignored for it. Servers that can't be asked here (stdio,
   OAuth-protected, unreachable at startup) use the handshake.
-- `legacy`: always the handshake. **Use this for a server that answers discover
-  with 2026 but still keeps per-connection state** — every server built on mcp 2
-  answers that way unless it pins itself to the handshake.
-- `2026`: always the 2026-07-28 revision.
+- `stateful`: always the `initialize` handshake. **Use this for a server that
+  answers discover with 2026 but still keeps per-connection state** — every server
+  built on mcp 2 answers that way unless it pins itself to the handshake.
+- `stateless` (or `2026-07-28`): always the 2026-07-28 revision.
+
+The 0.27 names `legacy` and `2026` are still read (as `stateful` / `stateless`),
+with a warning.
 
 Clients and servers on different revisions are bridged both ways, for every
 kind of question a server can ask — a form, a URL to open, a sampling request,
@@ -427,10 +430,12 @@ Upstreams on the handshake push over their session as before.
 #### Offering 2026 to clients
 
 The combiner offers its clients both revisions, and each client picks:
-top-level `"clientProtocol"` is `"auto"` by default. Set it to `"handshake"` to
-offer only the `initialize` handshake (`MCP_COMBINER_CLIENT_PROTOCOL=handshake|auto`
-overrides the config). Claude Code and the Pi extension pick 2026-07-28 when it is
-offered; a client that asks for the handshake still gets it. With the
+top-level `"clientProtocol"` is `"auto"` by default. `"stateful"` offers only the
+`initialize` handshake; `"stateless"` (or `"2026-07-28"`) offers only 2026-07-28 and
+refuses `initialize`, which cuts off handshake-only clients such as the Neovim plugin
+and OpenCode (`MCP_COMBINER_CLIENT_PROTOCOL=auto|stateful|stateless` overrides the
+config). Claude Code and the Pi extension pick 2026-07-28 when it is offered; a client
+that asks for the handshake still gets it under `auto`. With the
 offer on, 2026 clients get per-chat `subscriptions/listen` streams, permission
 prompts and the combiner's own OAuth links as `InputRequiredResult`, and
 requests to handshake upstreams that ask mid-request held open for up to

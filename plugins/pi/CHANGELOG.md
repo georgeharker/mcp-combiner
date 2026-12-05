@@ -10,10 +10,11 @@ entry also summarises the combiner's changes; the full list is in
 
 ### Changed
 
-- **`"protocol"` values mean one thing each**: `"auto"` is both (2026-07-28
-  when offered, else the handshake, and the handshake if a 2026 connect
-  fails); `"2026-07-28"` is only 2026, with no fallback (undoing dev.6's
-  fallback for it); `"handshake"` is only the stateful handshake.
+- **`"protocol"` values are named by behaviour** and mean one thing each:
+  `"auto"` is both (2026-07-28 when offered, else the handshake, and the
+  handshake if a 2026 connect fails); `"stateless"` (or `"2026-07-28"`) is only
+  2026, with no fallback (undoing dev.6's fallback for it); `"stateful"` is
+  only the handshake. `"handshake"` (dev builds only) is gone.
 
 ## [0.27.2-dev.6] - 2026-12-05
 

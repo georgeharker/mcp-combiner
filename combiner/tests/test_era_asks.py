@@ -58,7 +58,7 @@ async def _combiner(
         extra_args=["--log-file", str(tmp_path / "combiner.log")],
     )
     await combiner.wait_server_state("mockup", ("ready",))
-    era = "2026" if upstream_2026 else "legacy"
+    era = "stateless (2026-07-28)" if upstream_2026 else "stateful (handshake)"
     assert f"Upstream 'mockup': {era} protocol" in (tmp_path / "combiner.log").read_text()
     return combiner
 
