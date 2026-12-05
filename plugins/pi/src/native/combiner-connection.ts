@@ -464,6 +464,10 @@ export class NativeCombinerConnection implements CombinerConnection {
                 // "2026-07-28" speaks the stateless revision (opt-in; the combiner must
                 // offer it); "auto" starts with initialize, which the combiner accepts.
                 protocol: this.conn.protocol ?? "auto",
+                // On 2026-07-28 a server sends log messages only for requests that
+                // name a level. The widget hold announces its UI URL as an info log
+                // mid-call (onWidgetUrl), so ask for info and up.
+                logLevel: "info",
             })
 
             client.setRequestHandler(

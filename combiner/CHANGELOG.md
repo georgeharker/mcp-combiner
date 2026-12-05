@@ -4,6 +4,15 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.27.2-dev.3] — 2026-12-05
+
+### Fixed
+
+- **A 2026-07-28 chat is logged once**, by its token, instead of a "New MCP
+  session" and "Token not yet mapped" line on every request (each stateless
+  request is its own short-lived session).
+- **Widgets open on a 2026 Pi chat** (Pi extension; see its changelog).
+
 ## [0.27.2-dev.2] — 2026-12-05
 
 ### Changed
