@@ -15,7 +15,7 @@ import shutil
 import socket
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
@@ -235,6 +235,7 @@ class CombinerHandle:
     proc: subprocess.Popen[bytes]
     port: int
     config_path: Path
+    log_path: Path | None = None
 
     @property
     def base_url(self) -> str:
@@ -363,6 +364,16 @@ class ProcFactory:
         wait: bool = True,
     ) -> CombinerHandle:
         port = port or free_port_pair()
+        extra_args = list(extra_args or [])
+        # Every combiner logs to a file (next to its config, i.e. in the test's
+        # tmp dir) unless the test names one: a failing e2e test's report then
+        # carries the log tail (pytest_runtest_makereport), which is the only
+        # evidence a CI-only failure leaves.
+        if "--log-file" in extra_args:
+            log_path: Path | None = Path(extra_args[extra_args.index("--log-file") + 1])
+        else:
+            log_path = config_path.parent / f"combiner-{port}.log"
+            extra_args += ["--log-file", str(log_path)]
         argv = [
             sys.executable,
             "-m",
@@ -372,7 +383,7 @@ class ProcFactory:
             str(config_path),
             "--port",
             str(port),
-        ] + (extra_args or [])
+        ] + extra_args
         proc = subprocess.Popen(
             argv,
             cwd=str(COMBINER_DIR),
@@ -385,7 +396,7 @@ class ProcFactory:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        handle = CombinerHandle(proc=proc, port=port, config_path=config_path)
+        handle = CombinerHandle(proc=proc, port=port, config_path=config_path, log_path=log_path)
         self.combiners.append(handle)
         if wait:
             await handle.wait_healthy()
@@ -544,3 +555,30 @@ async def oauth_mock() -> AsyncIterator[OAuthMockFactory]:
             with contextlib.suppress(BaseException):
                 await task
     AppStatus.should_exit = False
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    """Attach the tail of each combiner's log to a failing test's report.
+
+    CI keeps no files, so without this a CI-only e2e failure shows only the
+    assertion (e.g. "Server returned an error response") and not what the
+    combiner was doing.
+    """
+    report = yield
+    if report.when != "call" or not report.failed:
+        return report
+    factory = getattr(item, "funcargs", {}).get("procs")
+    if not isinstance(factory, ProcFactory):
+        return report
+    for handle in factory.combiners:
+        path = handle.log_path
+        if path is None or not path.exists():
+            continue
+        lines = path.read_text(errors="replace").splitlines()[-60:]
+        report.sections.append(
+            (f"combiner log (port {handle.port}, last 60 lines)", "\n".join(lines))
+        )
+    return report
