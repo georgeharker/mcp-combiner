@@ -33,14 +33,14 @@ export type CombinerBlock = {
     directTools?: string[] | "search"
 }
 
-/** Which MCP revision the extension speaks to the combiner: "auto" (pi-mcp's
- *  default: the initialize handshake, which the combiner always accepts) or
- *  "2026-07-28" (the stateless revision; the combiner must offer it: its config's
- *  "clientProtocol": "auto" or MCP_COMBINER_CLIENT_PROTOCOL=auto). */
-export type CombinerProtocol = "auto" | "2026-07-28"
+/** Which MCP revision the extension speaks to the combiner: "auto" (default:
+ *  ask the combiner with server/discover, and use 2026-07-28 when it offers it,
+ *  else the handshake), "2026-07-28" (always; fails against a combiner that
+ *  doesn't offer it), or "handshake" (always the initialize handshake). */
+export type CombinerProtocol = "auto" | "2026-07-28" | "handshake"
 
 export function asProtocol(value: unknown): CombinerProtocol | undefined {
-    return value === "auto" || value === "2026-07-28" ? value : undefined
+    return value === "auto" || value === "2026-07-28" || value === "handshake" ? value : undefined
 }
 
 export type CombinerEntry = {

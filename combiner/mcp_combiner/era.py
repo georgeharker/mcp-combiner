@@ -42,7 +42,7 @@ CLIENT_PROTOCOL_ENV = "MCP_COMBINER_CLIENT_PROTOCOL"
 def client_protocol() -> str:
     """What the combiner offers its clients: ``"handshake"`` or ``"auto"``
     (2026-07-28 too). ``MCP_COMBINER_CLIENT_PROTOCOL`` wins, then the config's
-    top-level ``clientProtocol``; the default is ``handshake``."""
+    top-level ``clientProtocol``; the default is ``auto``."""
     env = os.environ.get(CLIENT_PROTOCOL_ENV, "").strip().lower()
     if env in ("handshake", "auto"):
         return env
@@ -50,9 +50,9 @@ def client_protocol() -> str:
         logger.warning("%s=%r isn't handshake or auto; ignored", CLIENT_PROTOCOL_ENV, env)
     from mcp_combiner.runtime import RUNTIME
 
-    if RUNTIME.config is not None and RUNTIME.config.client_protocol == "auto":
-        return "auto"
-    return "handshake"
+    if RUNTIME.config is not None:
+        return RUNTIME.config.client_protocol
+    return "auto"
 
 
 def offers_2026_era() -> bool:

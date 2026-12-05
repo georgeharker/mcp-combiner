@@ -376,7 +376,12 @@ class ProcFactory:
         proc = subprocess.Popen(
             argv,
             cwd=str(COMBINER_DIR),
-            env={**os.environ, **env} if env else None,
+            # Test combiners offer clients only the handshake unless a test asks
+            # otherwise: the suite was written for it, and a client's default
+            # "auto" would otherwise negotiate 2026 now that the combiner offers
+            # it by default. A test sets MCP_COMBINER_CLIENT_PROTOCOL itself
+            # ("auto", or "" to use the config / built-in default).
+            env={**os.environ, "MCP_COMBINER_CLIENT_PROTOCOL": "handshake", **(env or {})},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )

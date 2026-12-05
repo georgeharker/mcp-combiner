@@ -76,10 +76,29 @@ async def test_client_protocol_auto_lets_an_auto_client_negotiate_2026(
     raw = json.loads(config.read_text())
     raw["clientProtocol"] = "auto"
     config.write_text(json.dumps(raw))
-    combiner = await procs.start_combiner(config)
+    combiner = await procs.start_combiner(config, env={CLIENT_PROTOCOL_ENV: ""})
     async with Client(combiner.mcp_url) as client:
         version = client.protocol_version
     assert version in MODERN_PROTOCOL_VERSIONS
+
+
+async def test_by_default_an_auto_client_negotiates_2026(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    """No clientProtocol and no env: the combiner offers 2026-07-28."""
+    version = await _negotiated(procs, tmp_path, {CLIENT_PROTOCOL_ENV: ""})
+    assert version in MODERN_PROTOCOL_VERSIONS
+
+
+async def test_client_protocol_handshake_opts_out(procs: ProcFactory, tmp_path: Path) -> None:
+    config = write_servers_config(tmp_path / "servers.json", {})
+    raw = json.loads(config.read_text())
+    raw["clientProtocol"] = "handshake"
+    config.write_text(json.dumps(raw))
+    combiner = await procs.start_combiner(config, env={CLIENT_PROTOCOL_ENV: ""})
+    async with Client(combiner.mcp_url) as client:
+        version = client.protocol_version
+    assert version in HANDSHAKE_PROTOCOL_VERSIONS
 
 
 def test_client_protocol_must_be_handshake_or_auto(tmp_path: Path) -> None:
@@ -742,13 +761,19 @@ class TestResourceInterest:
 @pytest.mark.parametrize(
     ("config_value", "env_value", "expected"),
     [
-        (None, None, "handshake"),
-        ("auto", None, "auto"),
+        (None, None, "auto"),
+        ("handshake", None, "handshake"),
         ("auto", "handshake", "handshake"),
-        (None, "auto", "auto"),
+        ("handshake", "auto", "auto"),
         ("auto", "nonsense", "auto"),
     ],
-    ids=["default", "config-auto", "env-overrides-to-handshake", "env-auto", "bad-env-ignored"],
+    ids=[
+        "default",
+        "config-handshake",
+        "env-overrides-to-handshake",
+        "env-auto",
+        "bad-env-ignored",
+    ],
 )
 def test_client_protocol_precedence(
     monkeypatch: pytest.MonkeyPatch,

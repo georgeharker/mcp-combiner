@@ -4,6 +4,18 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [Unreleased]
+
+### Changed
+
+- **The combiner offers MCP 2026-07-28 by default.** `clientProtocol` now
+  defaults to `"auto"`: clients that prefer 2026 (Claude Code, the Pi
+  extension) get it; `"clientProtocol": "handshake"` (or
+  `MCP_COMBINER_CLIENT_PROTOCOL=handshake`) offers only the handshake.
+- **Slow listings are reported only once the combiner has settled** (2 minutes
+  after start): at startup every server lists at once and briefly looks slow.
+  A large catalog is still reported straight away.
+
 ## [0.27.2-dev.4] — 2026-12-05
 
 No combiner changes. The Pi extension opens widgets again; see its changelog.

@@ -240,3 +240,36 @@ describe("logMessageText (widget URL announcements)", () => {
         expect(logMessageText(undefined)).toBeUndefined()
     })
 })
+
+describe("offers2026 (the extension's auto protocol)", () => {
+    it("is true only when server/discover lists 2026-07-28", async () => {
+        const { createServer } = await import("node:http")
+        type Req = import("node:http").IncomingMessage
+        type Res = import("node:http").ServerResponse
+        const { offers2026 } = await import("../src/native/combiner-connection.js")
+        let versions: string[] = ["2026-07-28"]
+        let sawEnvelope = false
+        const server = createServer((req: Req, res: Res) => {
+            let body = ""
+            req.on("data", (c: Buffer) => (body += c))
+            req.on("end", () => {
+                const msg = JSON.parse(body)
+                sawEnvelope = Boolean(msg.params?._meta?.["io.modelcontextprotocol/protocolVersion"])
+                res.setHeader("content-type", "application/json")
+                res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { supportedVersions: versions } }))
+            })
+        })
+        await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+        const port = (server.address() as { port: number }).port
+        const url = new URL(`http://127.0.0.1:${port}/mcp/t`)
+        try {
+            expect(await offers2026(url, undefined)).toBe(true)
+            expect(sawEnvelope).toBe(true)
+            versions = []
+            expect(await offers2026(url, undefined)).toBe(false)
+        } finally {
+            server.close()
+        }
+        expect(await offers2026(new URL("http://127.0.0.1:1/mcp/x"), undefined, 500)).toBe(false)
+    })
+})

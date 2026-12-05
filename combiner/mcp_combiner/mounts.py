@@ -50,6 +50,10 @@ _WEDGED_DEADLINES = 2
 SLOW_LISTING_S = 2.0
 LARGE_LISTING_ITEMS = 5000
 _reported_listings: set[tuple[str, str]] = set()
+#: Startup lists every server at once while they come up, so listings are slow
+#: for a while; slowness alone isn't reported until this long after start.
+STARTUP_GRACE_S = 120.0
+_started_at = time.monotonic()
 
 #: server name -> its live BoundedListProviders (for invalidation).
 _by_server: dict[str, weakref.WeakSet[BoundedListProvider]] = {}
@@ -181,7 +185,9 @@ class BoundedListProvider(Provider):
             count = len(result)
         except TypeError:
             count = 0
-        if seconds < SLOW_LISTING_S and count < LARGE_LISTING_ITEMS:
+        large = count >= LARGE_LISTING_ITEMS
+        slow = seconds >= SLOW_LISTING_S and time.monotonic() - _started_at > STARTUP_GRACE_S
+        if not (large or slow):
             return
         key = (self._server_name or "?", op)
         if key in _reported_listings:

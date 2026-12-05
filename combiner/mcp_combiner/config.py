@@ -1264,10 +1264,11 @@ class CombinerConfig(BaseModel):
     server overrides it.  ``None`` (default) means **off** — no gate, identical
     to pre-feature behavior.  See :class:`PermissionPolicy`."""
     #: Which MCP revisions the combiner offers its clients (top-level
-    #: ``"clientProtocol"``): ``"handshake"`` (default) only the initialize
-    #: handshake; ``"auto"`` the 2026-07-28 revision too, each client picking.
+    #: ``"clientProtocol"``): ``"auto"`` (default) the 2026-07-28 revision as
+    #: well as the handshake, each client picking; ``"handshake"`` only the
+    #: initialize handshake.
     #: ``MCP_COMBINER_CLIENT_PROTOCOL`` overrides it.
-    client_protocol: Literal["handshake", "auto"] = "handshake"
+    client_protocol: Literal["handshake", "auto"] = "auto"
     #: Collections that LOADED on this machine (their ``when`` matched), by name.
     collections: dict[str, CollectionConfig] = Field(default_factory=dict)
     config_path: str = ""
@@ -1384,7 +1385,7 @@ class CombinerConfig(BaseModel):
             )
         web_auth = WebAuthConfig.from_dict(raw_web_auth or {})
 
-        client_protocol = raw.get("clientProtocol", "handshake")
+        client_protocol = raw.get("clientProtocol", "auto")
         if client_protocol not in ("handshake", "auto"):
             raise ValueError(
                 f'clientProtocol must be "handshake" or "auto"; got {client_protocol!r}'

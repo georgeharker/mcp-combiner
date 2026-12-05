@@ -50,8 +50,9 @@ export type ResolvedConnection = {
     bearerTokenEnv?: string
     /** Explicit token already present in the configured URL path (user override). */
     urlToken?: string
-    /** MCP revision: "auto" (the handshake) or "2026-07-28". Default "auto". */
-    protocol?: "auto" | "2026-07-28"
+    /** MCP revision: "auto" (2026-07-28 if the combiner offers it, else the
+     *  handshake), "2026-07-28", or "handshake". Default "auto". */
+    protocol?: "auto" | "2026-07-28" | "handshake"
 }
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "failed"
@@ -178,6 +179,48 @@ export function logMessageText(params: unknown): string | undefined {
     if (typeof data === "string") return data
     if (isRecord(data) && typeof data.msg === "string") return data.msg
     return undefined
+}
+
+/** Whether the MCP server at *url* offers the 2026-07-28 revision: one
+ *  `server/discover` POST, bounded by *timeoutMs*. False on any error, a refusal,
+ *  or an empty `supportedVersions` (a combiner offering only the handshake). */
+export async function offers2026(url: URL, bearer: string | undefined, timeoutMs = 3_000): Promise<boolean> {
+    try {
+        const r = await fetch(url, {
+            method: "POST",
+            headers: {
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+                "mcp-protocol-version": "2026-07-28",
+                "mcp-method": "server/discover",
+                ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+            },
+            // 2026-07-28 requests carry the client's envelope in params._meta.
+            body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "server/discover",
+                params: {
+                    _meta: {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": { name: CLIENT_INFO.name, version: CLIENT_INFO.version },
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    },
+                },
+            }),
+            signal: AbortSignal.timeout(timeoutMs),
+        })
+        if (!r.ok) return false
+        const text = await r.text()
+        // A JSON body, or SSE ("data: {...}" lines).
+        const json = text.trimStart().startsWith("{")
+            ? text
+            : text.split("\n").find((l) => l.startsWith("data:"))?.slice(5) ?? ""
+        const versions = (JSON.parse(json) as { result?: { supportedVersions?: unknown } }).result?.supportedVersions
+        return Array.isArray(versions) && versions.includes("2026-07-28")
+    } catch {
+        return false
+    }
 }
 
 export function tokenedUrl(baseUrl: string, token: string): string {
@@ -338,6 +381,22 @@ export class NativeCombinerConnection implements CombinerConnection {
         return this.effectiveToken()
     }
 
+    /** The pi-mcp protocol mode for the next connect: "auto" asks the combiner
+     *  (once per combiner URL) and picks 2026-07-28 when it is offered. */
+    private discovered = new Map<string, boolean>()
+    private async pickProtocol(url: URL, bearer: string | undefined): Promise<"auto" | "2026-07-28"> {
+        const mode = this.conn.protocol ?? "auto"
+        if (mode === "2026-07-28") return "2026-07-28"
+        if (mode === "handshake") return "auto" // pi-mcp's auto starts with initialize
+        let offered = this.discovered.get(this.conn.baseUrl)
+        if (offered === undefined) {
+            offered = this.transportFactory ? false : await offers2026(url, bearer)
+            this.discovered.set(this.conn.baseUrl, offered)
+            this.log("info", `combiner ${offered ? "offers" : "doesn't offer"} MCP 2026-07-28; using ${offered ? "it" : "the handshake"}`)
+        }
+        return offered ? "2026-07-28" : "auto"
+    }
+
     /** Bind the UI slice used by elicitation (called from session_start). */
     bindUi(ui: ElicitUi): void {
         this.elicitUi = ui
@@ -461,6 +520,7 @@ export class NativeCombinerConnection implements CombinerConnection {
         this.state = "connecting"
         const genAtStart = this.generation
         const attempt = async (): Promise<McpClient> => {
+            const protocol = await this.pickProtocol(url, bearer)
             const client = new McpClient({
                 name: CLIENT_INFO.name,
                 version: CLIENT_INFO.version,
@@ -472,7 +532,7 @@ export class NativeCombinerConnection implements CombinerConnection {
                 requestTimeoutMs: 90_000,
                 // "2026-07-28" speaks the stateless revision (opt-in; the combiner must
                 // offer it); "auto" starts with initialize, which the combiner accepts.
-                protocol: this.conn.protocol ?? "auto",
+                protocol,
                 // On 2026-07-28 a server sends log messages only for requests that
                 // name a level. The widget hold announces its UI URL as an info log
                 // mid-call (onWidgetUrl), so ask for info and up.

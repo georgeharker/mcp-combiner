@@ -426,12 +426,11 @@ Upstreams on the handshake push over their session as before.
 
 #### Offering 2026 to clients
 
-The combiner itself answers clients on the handshake unless
-`"clientProtocol": "auto"` is set at the top level of its config (the default is
-`"handshake"`; `MCP_COMBINER_CLIENT_PROTOCOL=handshake|auto` overrides the config) — until then a client that would negotiate
-2026-07-28 falls back to the handshake. The offer is combiner-wide: every client
-that negotiates 2026 gets it (Claude Code does by default; the Pi extension only
-when its `protocol` is `"2026-07-28"`). With the
+The combiner offers its clients both revisions, and each client picks:
+top-level `"clientProtocol"` is `"auto"` by default. Set it to `"handshake"` to
+offer only the `initialize` handshake (`MCP_COMBINER_CLIENT_PROTOCOL=handshake|auto`
+overrides the config). Claude Code and the Pi extension pick 2026-07-28 when it is
+offered; a client that asks for the handshake still gets it. With the
 offer on, 2026 clients get per-chat `subscriptions/listen` streams, permission
 prompts and the combiner's own OAuth links as `InputRequiredResult`, and
 requests to handshake upstreams that ask mid-request held open for up to
