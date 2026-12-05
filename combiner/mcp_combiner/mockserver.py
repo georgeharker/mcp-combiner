@@ -1092,7 +1092,9 @@ class MockServer:
                 "Stage 2 tool-triggered shape (result meta ui.resourceUri)."
             ),
         )
-        async def mock__widget_open(ctx: Context) -> ToolResult:
+        async def mock__widget_open(ctx: Context, label: str = "") -> ToolResult:
+            # ``label`` is unused here; it lets tests check that the call's own
+            # arguments reach the widget as its tool-input.
             state.record_session(ctx)
             state.record_call("mock__widget_open", ctx.session_id)
             return ToolResult(

@@ -535,8 +535,16 @@ def build_host_html(
 
     bridge.oninitialized = () => {{
       bridgeReady = true;
-      for (const {{ kind, payload }} of pendingWidget.splice(0)) deliverToWidget(kind, payload);
-      bridge.sendToolInput({{ arguments: TOOL_ARGS }});
+      // The page's own tool-input goes FIRST, and only when the stream hasn't
+      // queued one: a widget treats tool-input as "a new call is starting" and
+      // resets to loading, so an input sent after the queued result wipes the
+      // rendered data and leaves the widget spinning (seen with Todoist when the
+      // widget boots after the result has arrived).
+      const queued = pendingWidget.splice(0);
+      if (!queued.some((item) => item.kind === "tool-input")) {{
+        bridge.sendToolInput({{ arguments: TOOL_ARGS }});
+      }}
+      for (const {{ kind, payload }} of queued) deliverToWidget(kind, payload);
       setStatus("Connected");
     }};
 

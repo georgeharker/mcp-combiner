@@ -928,8 +928,15 @@ class ToolProcessingMiddleware(Middleware):
                         hold_override = float(raw) if raw is not None else None
                     except (TypeError, ValueError):
                         hold_override = None
+                    call_args = getattr(context.message, "arguments", None)
                     held = await hold_for_widget(
-                        context, result, str(tool_name), token, uri, hold_timeout_s=hold_override
+                        context,
+                        result,
+                        str(tool_name),
+                        token,
+                        uri,
+                        hold_timeout_s=hold_override,
+                        arguments=call_args if isinstance(call_args, dict) else None,
                     )
                     # hold_for_widget folds (and returns) a ToolResult — same type in/out.
                     result = cast(ToolResult, held)

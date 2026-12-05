@@ -424,7 +424,7 @@ class TestStage2Hold:
         widget_uri = await _namespaced_widget_uri(combiner, token, {})
 
         async with probe, Client(f"{combiner.mcp_url}/{token}", mode=CLIENT_CONNECT_MODE) as agent:
-            call = asyncio.create_task(agent.call_tool(tool, {}))
+            call = asyncio.create_task(agent.call_tool(tool, {"label": "today"}))
 
             # The hold engages as soon as the result references the widget.
             async def held() -> bool:
@@ -456,7 +456,10 @@ class TestStage2Hold:
                         joined = b"".join(seen)
                         if b"event: tool-result" in joined:
                             break
-                    assert any(b"tool-input" in c or b"tool-result" in c for c in seen)
+                    joined = b"".join(seen)
+                    assert b"event: tool-input" in joined
+                    # The widget gets the call's own arguments, not {}.
+                    assert b'"arguments": {"label": "today"}' in joined, joined[:400]
 
             # ...and signals done. The held call resolves with the fold.
             done = await _proxy(combiner, token, session_token, "ui/complete", {"reason": "done"})
@@ -515,3 +518,28 @@ async def test_open_widget_without_a_uri_lists_the_widgets(
     message = str(caught.value)
     assert 'e.g. {"uri": "ui://' in message
     assert "ui://mockup/mock/widget" in message
+
+
+def test_host_page_sends_its_tool_input_before_queued_results() -> None:
+    """A widget resets to loading on tool-input, so the page's own tool-input
+    must precede the queued result, and is skipped when the stream already
+    queued one (else a late input wipes the rendered result: the Todoist
+    widget spun forever when it booted after the result arrived)."""
+    from mcp_combiner.ui_host.templates import build_host_html
+
+    html = build_host_html(
+        session_token="s",
+        server_name="srv",
+        tool_name="ui://srv/srv/w",
+        tool_args={},
+        resource_meta={},
+        allow_attribute="",
+        sandbox_relay_port=1,
+        sandbox_proxy_path_query="/sandbox",
+    )
+    start = html.index("bridge.oninitialized")
+    body = html[start : html.index("};", start)]
+    own_input = body.index("bridge.sendToolInput({ arguments: TOOL_ARGS })")
+    flush = body.index("deliverToWidget(kind, payload)")
+    assert own_input < flush
+    assert 'item.kind === "tool-input"' in body[:own_input]

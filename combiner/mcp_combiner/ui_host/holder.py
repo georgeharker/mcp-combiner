@@ -78,6 +78,7 @@ async def hold_for_widget(
     token: str | None,
     uri: str | None,
     hold_timeout_s: float | None = None,
+    arguments: dict[str, Any] | None = None,
 ) -> object:
     """Run the Stage 2 hold flow for a result whose TOOL (or the result itself)
     references an interactive resource. Returns the (possibly folded) result;
@@ -87,7 +88,10 @@ async def hold_for_widget(
 
     ``hold_timeout_s`` — LLM-supplied per-call override (open_widget's arg of the
     same name): when positive it replaces ``host.hold_timeout`` for THIS hold.
-    The caller is responsible for it fitting the client's request budget."""
+    The caller is responsible for it fitting the client's request budget.
+
+    ``arguments`` — the call's own arguments, forwarded to the widget as its
+    tool-input (a widget may show or reuse them, e.g. a date filter)."""
     from mcp_combiner.runtime import RUNTIME
 
     host = RUNTIME.ui_host
@@ -105,7 +109,7 @@ async def hold_for_widget(
     if stale is not None and stale.completed is not None:
         await host.registry.close_session(stale)
     session = host.registry.get_or_create(token, uri)
-    session.publish("tool-input", {"name": tool_name, "arguments": {}})
+    session.publish("tool-input", {"name": tool_name, "arguments": dict(arguments or {})})
     session.publish("tool-result", _tool_result_payload(result))
 
     from mcp_combiner.webgate import ticket_query
