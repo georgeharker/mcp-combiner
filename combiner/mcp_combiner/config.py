@@ -1263,6 +1263,9 @@ class CombinerConfig(BaseModel):
     """Global tool-call permission policy applied to every server, unless a
     server overrides it.  ``None`` (default) means **off** — no gate, identical
     to pre-feature behavior.  See :class:`PermissionPolicy`."""
+    #: Offer the 2026-07-28 revision to clients (top-level ``"offer2026": true``;
+    #: ``MCP_COMBINER_OFFER_2026=1`` also turns it on).
+    offer_2026: bool = False
     #: Collections that LOADED on this machine (their ``when`` matched), by name.
     collections: dict[str, CollectionConfig] = Field(default_factory=dict)
     config_path: str = ""
@@ -1379,6 +1382,10 @@ class CombinerConfig(BaseModel):
             )
         web_auth = WebAuthConfig.from_dict(raw_web_auth or {})
 
+        raw_offer = raw.get("offer2026", False)
+        if not isinstance(raw_offer, bool):
+            raise ValueError(f"offer2026 must be true or false; got {raw_offer!r}")
+
         return cls(
             servers=servers,
             shared_servers=shared_servers,
@@ -1391,6 +1398,7 @@ class CombinerConfig(BaseModel):
             permissions=permissions,
             collections=collections,
             config_path=str(path),
+            offer_2026=raw_offer,
         )
 
     def effective_policy(self, server_name: str) -> ResolvedPolicy:

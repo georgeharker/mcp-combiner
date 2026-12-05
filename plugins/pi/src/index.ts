@@ -50,7 +50,7 @@ import { NativeCombinerConnection, activateNativeMode, waitForRegistration } fro
 import { createMcpTool } from "./client/proxy-tool.js"
 import { openInBrowser } from "./client/widget-support.js"
 import { agentDir, loadSettings, settingsPath } from "./client/settings.js"
-import { resolveSessionConfig, type SessionConfig } from "./client/config-ladder.js"
+import { asProtocol, resolveSessionConfig, type SessionConfig } from "./client/config-ladder.js"
 import {
     collectionCall,
     collectionsText,
@@ -181,12 +181,15 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
         baseUrl: cfg.baseUrl,
         bearerTokenEnv: cfg.bearerTokenEnv ?? "MCP_COMBINER_AUTH_TOKEN",
         urlToken: cfg.urlToken,
+        protocol: cfg.protocol,
     })
     if (adapterEnabled) {
         sessionCfg = resolveSessionConfig({
             cwd: process.cwd(),
             envUrl,
             settingsUrl: settings.url,
+            envProtocol: asProtocol(env("PI_MCP_COMBINER_PROTOCOL")),
+            settingsProtocol: settings.protocol,
             defaultUrl: defaultCombinerUrl(),
         })
         connection = new NativeCombinerConnection(connInputsFor(sessionCfg), clientLog)
@@ -371,6 +374,8 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                     cwd: ctx.cwd,
                     envUrl,
                     settingsUrl: settings.url,
+                    envProtocol: asProtocol(env("PI_MCP_COMBINER_PROTOCOL")),
+                    settingsProtocol: settings.protocol,
                     defaultUrl: defaultCombinerUrl(),
                 })
                 conn.rebind(connInputsFor(sessionCfg))

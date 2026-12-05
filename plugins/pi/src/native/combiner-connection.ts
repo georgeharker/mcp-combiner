@@ -50,6 +50,8 @@ export type ResolvedConnection = {
     bearerTokenEnv?: string
     /** Explicit token already present in the configured URL path (user override). */
     urlToken?: string
+    /** MCP revision: "auto" (the handshake) or "2026-07-28". Default "auto". */
+    protocol?: "auto" | "2026-07-28"
 }
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "failed"
@@ -337,7 +339,8 @@ export class NativeCombinerConnection implements CombinerConnection {
         if (
             conn.baseUrl === this.conn.baseUrl &&
             conn.bearerTokenEnv === this.conn.bearerTokenEnv &&
-            conn.urlToken === this.conn.urlToken
+            conn.urlToken === this.conn.urlToken &&
+            (conn.protocol ?? "auto") === (this.conn.protocol ?? "auto")
         ) {
             return false
         }
@@ -458,6 +461,9 @@ export class NativeCombinerConnection implements CombinerConnection {
                 // Widget holds keep a call in flight up to MCP_COMBINER_UI_HOLD_TIMEOUT
                 // (default 50s combiner-side); 90s headroom so the native call outlives it.
                 requestTimeoutMs: 90_000,
+                // "2026-07-28" speaks the stateless revision (opt-in; the combiner must
+                // offer it); "auto" starts with initialize, which the combiner accepts.
+                protocol: this.conn.protocol ?? "auto",
             })
 
             client.setRequestHandler(

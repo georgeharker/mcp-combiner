@@ -37,8 +37,13 @@ OFFER_2026_ENV = "MCP_COMBINER_OFFER_2026"
 
 
 def offers_2026_era() -> bool:
-    """Whether the combiner offers the 2026-07-28 revision to its clients."""
-    return os.environ.get(OFFER_2026_ENV, "").strip().lower() in ("1", "true", "yes")
+    """Whether the combiner offers the 2026-07-28 revision to its clients: the
+    config's top-level ``"offer2026": true``, or ``MCP_COMBINER_OFFER_2026``."""
+    if os.environ.get(OFFER_2026_ENV, "").strip().lower() in ("1", "true", "yes"):
+        return True
+    from mcp_combiner.runtime import RUNTIME
+
+    return bool(RUNTIME.config is not None and RUNTIME.config.offer_2026)
 
 
 async def _handshake_only_discover(
@@ -57,7 +62,7 @@ def pin_handshake_era(combiner: FastMCP[Any], *, force: bool = False) -> None:
     """
     if offers_2026_era() and not force:
         logger.warning(
-            "%s set: offering the 2026-07-28 revision to clients",
+            "offering the 2026-07-28 revision to clients (%s or the config's offer2026)",
             OFFER_2026_ENV,
         )
         return

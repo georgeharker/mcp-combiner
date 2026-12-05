@@ -68,6 +68,29 @@ async def test_offer_flag_lets_an_auto_client_negotiate_2026(
     assert version in MODERN_PROTOCOL_VERSIONS
 
 
+async def test_offer2026_in_the_config_lets_an_auto_client_negotiate_2026(
+    procs: ProcFactory, tmp_path: Path
+) -> None:
+    """The top-level "offer2026": true in servers.json does what the env var does."""
+    config = write_servers_config(tmp_path / "servers.json", {})
+    raw = json.loads(config.read_text())
+    raw["offer2026"] = True
+    config.write_text(json.dumps(raw))
+    combiner = await procs.start_combiner(config)
+    async with Client(combiner.mcp_url) as client:
+        version = client.protocol_version
+    assert version in MODERN_PROTOCOL_VERSIONS
+
+
+def test_offer2026_must_be_a_boolean(tmp_path: Path) -> None:
+    from mcp_combiner.config import CombinerConfig
+
+    config = tmp_path / "servers.json"
+    config.write_text(json.dumps({"mcpServers": {}, "offer2026": "yes"}))
+    with pytest.raises(ValueError, match="offer2026"):
+        CombinerConfig.load(str(config))
+
+
 async def test_listen_stream_gets_per_chat_tool_changes_only(
     procs: ProcFactory, tmp_path: Path
 ) -> None:

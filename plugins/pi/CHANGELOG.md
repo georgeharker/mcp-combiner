@@ -6,6 +6,17 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [Unreleased]
+
+### Added
+
+- **Opt in to MCP 2026-07-28 with the combiner**: `"protocol": "2026-07-28"`
+  via `PI_MCP_COMBINER_PROTOCOL`, the settings file, or the combiner entry in
+  `mcp.json`. The combiner must offer it (`"offer2026": true`). Default
+  `"auto"` keeps the handshake. Tested against the combiner: tool calls,
+  mid-call questions (as `InputRequiredResult`, answered by the extension's
+  handlers), the `skill://` prefix filter and `skills/list`.
+
 ## [0.27.1] - 2026-12-04
 
 ### Changed

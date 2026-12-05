@@ -8,6 +8,7 @@
 // Precedence: PI_MCP_COMBINER_* env > this file > built-in defaults.
 
 import { existsSync, readFileSync } from "node:fs"
+import { asProtocol, type CombinerProtocol } from "./config-ladder.js"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -47,6 +48,10 @@ export type CombinerSettings = {
     warnLargeDirectExposure: boolean
     /** Explicit combiner base URL (e.g. "http://127.0.0.1:9741/mcp"). Env wins. */
     url?: string
+    /** MCP revision to speak to the combiner: "auto" (the handshake) or
+     *  "2026-07-28" (needs the combiner to offer it). Env PI_MCP_COMBINER_PROTOCOL
+     *  wins; the mcp.json combiner entry's `protocol` is used when neither is set. */
+    protocol?: CombinerProtocol
     /** Notify (vs stderr-only) for connection lifecycle messages. */
     notify: boolean
     /** Cap (chars) on MCP tool-result text before spill-to-file. Oversized results get
@@ -111,6 +116,8 @@ export function loadSettings(path = settingsPath()): CombinerSettings {
     if (typeof d.uiAutoOpen === "boolean") out.uiAutoOpen = d.uiAutoOpen
     if (typeof d.warnLargeDirectExposure === "boolean") out.warnLargeDirectExposure = d.warnLargeDirectExposure
     if (typeof d.url === "string" && d.url.trim()) out.url = d.url.trim()
+    const protocol = asProtocol(d.protocol)
+    if (protocol) out.protocol = protocol
     if (typeof d.notify === "boolean") out.notify = d.notify
     if (typeof d.maxResultChars === "number" && Number.isFinite(d.maxResultChars)) {
         out.maxResultChars = clampResultChars(d.maxResultChars)

@@ -33,9 +33,21 @@ export type CombinerBlock = {
     directTools?: string[] | "search"
 }
 
+/** Which MCP revision the extension speaks to the combiner: "auto" (pi-mcp's
+ *  default: the initialize handshake, which the combiner always accepts) or
+ *  "2026-07-28" (the stateless revision; the combiner must offer it: its config's
+ *  "offer2026": true or MCP_COMBINER_OFFER_2026=1). */
+export type CombinerProtocol = "auto" | "2026-07-28"
+
+export function asProtocol(value: unknown): CombinerProtocol | undefined {
+    return value === "auto" || value === "2026-07-28" ? value : undefined
+}
+
 export type CombinerEntry = {
     url?: string
     bearerTokenEnv?: string
+    /** The mcp.json entry's `protocol` (pi-mcp's shared config field). */
+    protocol?: CombinerProtocol
     combiner?: CombinerBlock
 }
 
@@ -132,6 +144,7 @@ function readOne(path: string, combinerOrigin: string | undefined): { entry?: Co
                     typeof raw.bearerTokenEnv === "string" && raw.bearerTokenEnv
                         ? raw.bearerTokenEnv
                         : prev?.bearerTokenEnv,
+                protocol: asProtocol(raw.protocol) ?? prev?.protocol,
                 combiner: Object.keys(block).length ? block : prev?.combiner,
             }
         } else {
@@ -169,6 +182,8 @@ export type SessionConfig = {
     urlToken: string | undefined
     serverFilter: ServerFilter | undefined
     directSpec: DirectToolsSpec | undefined
+    /** The MCP revision to speak to the combiner (env > settings > mcp.json > auto). */
+    protocol: CombinerProtocol
     entry: CombinerEntry
     otherServers: string[]
     sources: string[]
@@ -181,6 +196,10 @@ export type ResolveSessionConfigOptions = {
     envUrl: string | undefined
     /** Settings-file URL, next precedence. */
     settingsUrl: string | undefined
+    /** PI_MCP_COMBINER_PROTOCOL, highest precedence for the protocol. */
+    envProtocol?: CombinerProtocol
+    /** The settings file's `protocol`, next. */
+    settingsProtocol?: CombinerProtocol
     /** Serve-side default (host:port/mcp) for origin matching and the fallback. */
     defaultUrl: string
 }
@@ -214,6 +233,7 @@ export function resolveSessionConfig(opts: ResolveSessionConfigOptions): Session
         urlToken: urlTokenOf(url),
         serverFilter: ladder.entry.combiner?.servers,
         directSpec: ladder.entry.combiner?.directTools,
+        protocol: opts.envProtocol ?? opts.settingsProtocol ?? ladder.entry.protocol ?? "auto",
         entry: ladder.entry,
         otherServers: ladder.otherServers,
         sources: ladder.sources,
