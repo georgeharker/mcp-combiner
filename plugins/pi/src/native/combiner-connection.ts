@@ -384,8 +384,23 @@ export class NativeCombinerConnection implements CombinerConnection {
     /** The pi-mcp protocol mode for the next connect: "auto" asks the combiner
      *  (once per combiner URL) and picks 2026-07-28 when it is offered. */
     private discovered = new Map<string, boolean>()
+
+    /** A 2026-07-28 connect failed although the combiner answered: use the
+     *  handshake for this combiner from now on (until the config changes). */
+    private fallBackToHandshake(e: unknown): boolean {
+        if (isConnectionRefused(e)) return false // combiner down: not a protocol problem
+        this.discovered.set(this.conn.baseUrl, false)
+        this.log(
+            "warn",
+            `connecting with MCP 2026-07-28 failed (${e instanceof Error ? e.message : String(e)}); using the handshake`,
+        )
+        return true
+    }
     private async pickProtocol(url: URL, bearer: string | undefined): Promise<"auto" | "2026-07-28"> {
         const mode = this.conn.protocol ?? "auto"
+        // A 2026 connect to this combiner already failed: the handshake, whatever
+        // the setting (see fallBackToHandshake).
+        if (this.discovered.get(this.conn.baseUrl) === false && mode !== "auto") return "auto"
         if (mode === "2026-07-28") return "2026-07-28"
         if (mode === "handshake") return "auto" // pi-mcp's auto starts with initialize
         let offered = this.discovered.get(this.conn.baseUrl)
@@ -521,6 +536,17 @@ export class NativeCombinerConnection implements CombinerConnection {
         const genAtStart = this.generation
         const attempt = async (): Promise<McpClient> => {
             const protocol = await this.pickProtocol(url, bearer)
+            try {
+                return await attemptWith(protocol)
+            } catch (e) {
+                // Offer either, fall back to the handshake: a failed 2026 connect is
+                // retried at once on the handshake.
+                if (protocol === "2026-07-28" && this.generation === genAtStart && this.fallBackToHandshake(e))
+                    return attemptWith("auto")
+                throw e
+            }
+        }
+        const attemptWith = async (protocol: "auto" | "2026-07-28"): Promise<McpClient> => {
             const client = new McpClient({
                 name: CLIENT_INFO.name,
                 version: CLIENT_INFO.version,

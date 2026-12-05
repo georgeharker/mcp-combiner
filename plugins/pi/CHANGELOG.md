@@ -6,6 +6,16 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.27.2-dev.6] - 2026-12-05
+
+### Fixed
+
+- **A failed 2026-07-28 connect falls back to the handshake.** Whether chosen
+  by `"auto"` or forced with `"2026-07-28"`, a 2026 connect that fails while
+  the combiner is reachable is retried at once on the handshake (logged), and
+  the handshake is used for that combiner from then on. No setting leaves the
+  extension unable to connect to a combiner that offers only the handshake.
+
 ## [0.27.2-dev.5] - 2026-12-05
 
 ### Changed

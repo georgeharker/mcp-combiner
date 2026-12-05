@@ -4,6 +4,11 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.27.2-dev.6] — 2026-12-05
+
+No combiner changes. The Pi extension falls back to the handshake when a
+2026-07-28 connect fails; see its changelog.
+
 ## [0.27.2-dev.5] — 2026-12-05
 
 ### Changed
