@@ -458,6 +458,13 @@ async def test_stdio_child_death_is_healed(monkeypatch: pytest.MonkeyPatch) -> N
     deadline = time.monotonic() + 5
     while _pid_alive(pid1) and time.monotonic() < deadline:
         await asyncio.sleep(0.1)
+    # ...and until the transport has seen it: fastmcp marks the session dead
+    # only once its read loop processes the child's EOF, a moment after the
+    # process is gone. A call in that window reuses the dead session (seen once
+    # on the macOS Nix runner). There's no public signal, so peek, test-only.
+    transport = client_a.transport
+    while not transport._is_session_dead() and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
 
     # The chat's next call heals: its keep-alive transport notices the dead
     # session and respawns the child (the same client; state gone).
