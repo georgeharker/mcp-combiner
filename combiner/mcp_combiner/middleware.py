@@ -208,12 +208,24 @@ class ToolProcessingMiddleware(Middleware):
                 if is_new and connection is not None:
                     cp = connection.client_params
                     ci = cp.client_info if cp is not None else None
-                    logger.info(
-                        "New MCP session: id=%s client=%s version=%s",
-                        sid,
-                        ci.name if ci else None,
-                        ci.version if ci else None,
-                    )
+                    if _is_2026_request(context.fastmcp_context):
+                        # Stateless: every request is its own session. Log the
+                        # chat once (by its token, else its client), not each one.
+                        key = _chat_token() or f"{ci.name if ci else '?'}"
+                        if RUNTIME.sessions.first_sighting(f"chat2026:{key}"):
+                            logger.info(
+                                "New 2026-07-28 chat: token=%s client=%s version=%s",
+                                _chat_token(),
+                                ci.name if ci else None,
+                                ci.version if ci else None,
+                            )
+                    else:
+                        logger.info(
+                            "New MCP session: id=%s client=%s version=%s",
+                            sid,
+                            ci.name if ci else None,
+                            ci.version if ci else None,
+                        )
 
             except (RuntimeError, AttributeError):
                 pass  # Session not yet established

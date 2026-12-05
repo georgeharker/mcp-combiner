@@ -213,7 +213,12 @@ class TokenRewriteMiddleware(BaseHTTPMiddleware):
             url_token = path_match.group(1)
             remainder = path_match.group(2) or ""
             new_path = f"/mcp{remainder}"
-            logger.info(
+            # INFO the first time a token is seen, DEBUG after: a stateless (2026)
+            # client sends its token on every request.
+            logger.log(
+                logging.INFO
+                if RUNTIME.sessions.first_sighting(f"url:{url_token}")
+                else logging.DEBUG,
                 "Token in URL path: token=%s  %s -> %s",
                 url_token,
                 path,
@@ -257,7 +262,12 @@ class TokenRewriteMiddleware(BaseHTTPMiddleware):
         # the response's mcp-session-id against it.
         already_mapped: str | None = RUNTIME.sessions.session_for_token(token)
         if not already_mapped:
-            logger.info(
+            # A stateless (2026) client is never mapped (it has no session id to
+            # map): say so once per token.
+            logger.log(
+                logging.INFO
+                if RUNTIME.sessions.first_sighting(f"unmapped:{token}")
+                else logging.DEBUG,
                 "Token not yet mapped: token=%s  source=%s  method=%s",
                 token,
                 "url" if url_token else "header",

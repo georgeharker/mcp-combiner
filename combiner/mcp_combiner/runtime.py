@@ -25,6 +25,7 @@ import sys
 import time
 import uuid
 import weakref
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -92,6 +93,7 @@ class SessionRegistry:
     # see downstream_connection); populated per request by
     # ToolProcessingMiddleware, auto-pruned on GC.
     active: weakref.WeakSet[Connection] = field(default_factory=weakref.WeakSet)
+    _sightings: OrderedDict[str, None] = field(default_factory=OrderedDict)
     # Per-session server blocklist: session id -> disabled server names.
     disabled: dict[str, set[str]] = field(default_factory=dict)
     # Per-session elicitation grants ("Allow for session"): session id ->
@@ -120,6 +122,19 @@ class SessionRegistry:
     chat_seen: dict[ChatRef, float] = field(default_factory=dict)
 
     # -- active sessions --------------------------------------------------
+
+    def first_sighting(self, key: str) -> bool:
+        """True the first time *key* is seen (bounded memory): one INFO line per
+        chat, not per request, on stateless (2026) connections where every
+        request is its own short-lived session."""
+        seen = self._sightings
+        if key in seen:
+            seen.move_to_end(key)
+            return False
+        seen[key] = None
+        if len(seen) > 4096:
+            seen.popitem(last=False)
+        return True
 
     def track(self, connection: Connection) -> bool:
         """Record a live connection; returns True the first time it is seen."""
