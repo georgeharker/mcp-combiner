@@ -398,9 +398,7 @@ export class NativeCombinerConnection implements CombinerConnection {
     }
     private async pickProtocol(url: URL, bearer: string | undefined): Promise<"auto" | "2026-07-28"> {
         const mode = this.conn.protocol ?? "auto"
-        // A 2026 connect to this combiner already failed: the handshake, whatever
-        // the setting (see fallBackToHandshake).
-        if (this.discovered.get(this.conn.baseUrl) === false && mode !== "auto") return "auto"
+        // "2026-07-28" means only that revision: never falls back.
         if (mode === "2026-07-28") return "2026-07-28"
         if (mode === "handshake") return "auto" // pi-mcp's auto starts with initialize
         let offered = this.discovered.get(this.conn.baseUrl)
@@ -539,9 +537,15 @@ export class NativeCombinerConnection implements CombinerConnection {
             try {
                 return await attemptWith(protocol)
             } catch (e) {
-                // Offer either, fall back to the handshake: a failed 2026 connect is
-                // retried at once on the handshake.
-                if (protocol === "2026-07-28" && this.generation === genAtStart && this.fallBackToHandshake(e))
+                // "auto" is both: a 2026 connect that fails is retried at once on the
+                // handshake. A forced "2026-07-28" fails as is.
+                const mode = this.conn.protocol ?? "auto"
+                if (
+                    mode === "auto" &&
+                    protocol === "2026-07-28" &&
+                    this.generation === genAtStart &&
+                    this.fallBackToHandshake(e)
+                )
                     return attemptWith("auto")
                 throw e
             }

@@ -277,8 +277,9 @@ mid-call questions are answered inside the call, changes arrive on
 
 Override it with `"protocol"` from (highest first) `PI_MCP_COMBINER_PROTOCOL`, the
 settings file (`mcp-combiner.json`), or the combiner entry in `mcp.json`:
-`"handshake"` always uses the handshake; `"2026-07-28"` always tries 2026 first. Any
-2026 connect that fails while the combiner is reachable falls back to the handshake. The combiner offers 2026 unless its config
+`"auto"` is both: 2026 when the combiner offers it, else the handshake, and the
+handshake if a 2026 connect fails. `"2026-07-28"` is only 2026 (no fallback: it fails
+against a combiner that doesn't offer it). `"handshake"` is only the stateful handshake. The combiner offers 2026 unless its config
 says `"clientProtocol": "handshake"`.
 
 ## Chat identity

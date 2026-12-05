@@ -6,6 +6,15 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- **`"protocol"` values mean one thing each**: `"auto"` is both (2026-07-28
+  when offered, else the handshake, and the handshake if a 2026 connect
+  fails); `"2026-07-28"` is only 2026, with no fallback (undoing dev.6's
+  fallback for it); `"handshake"` is only the stateful handshake.
+
 ## [0.27.2-dev.6] - 2026-12-05
 
 ### Fixed

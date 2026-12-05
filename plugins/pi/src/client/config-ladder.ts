@@ -34,9 +34,9 @@ export type CombinerBlock = {
 }
 
 /** Which MCP revision the extension speaks to the combiner: "auto" (default:
- *  ask the combiner with server/discover, and use 2026-07-28 when it offers it,
- *  else the handshake), "2026-07-28" (always; fails against a combiner that
- *  doesn't offer it), or "handshake" (always the initialize handshake). */
+ *  both: 2026-07-28 when the combiner offers it, else the handshake, and the
+ *  handshake if a 2026 connect fails), "2026-07-28" (only that revision; no
+ *  fallback), or "handshake" (only the stateful initialize handshake). */
 export type CombinerProtocol = "auto" | "2026-07-28" | "handshake"
 
 export function asProtocol(value: unknown): CombinerProtocol | undefined {
