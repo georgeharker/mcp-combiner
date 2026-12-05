@@ -4,6 +4,37 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.28.1-dev.1] — 2026-12-05
+
+### Fixed
+
+- **Restarting a stdio server ends its old process.** `combiner__restart_server`,
+  a remount or a reload left the previous process running beside the new one
+  (three todoist processes after three restarts): the stdio transport kept its
+  process alive after the client closed. It no longer does.
+- **An OAuth server that was down when the combiner started recovers when it
+  comes up.** Before, it stayed disconnected until the combiner restarted (and
+  each start logged "The current task is not holding this lock"): the SDK's
+  OAuth provider was left locked by the failed connect (python-sdk#2847). The
+  combiner now checks an OAuth server answers before starting sign-in.
+- **The "state was reset" note follows a tool's result** instead of preceding
+  it, so a result whose first block is JSON still starts with the JSON.
+- **An allow-list chat filter (`allowed_servers`) hides the `neovim_*` tools**
+  unless it lists `"neovim"`, and `disabled_servers: ["neovim"]` is accepted.
+  Before, the editor tools showed in every allow-listed chat.
+- **The `server/discover` probe of an `auto` upstream is bounded as a whole**,
+  so a server that keeps a response open (trickling keep-alives) can't hold
+  its mount; it falls back to the handshake.
+
+### Tests
+
+- Every test combiner writes a log, and a failing end-to-end test's report
+  includes its last 60 lines (CI keeps no files).
+- New coverage: a reload remounting a sharedserver-backed entry; an OAuth
+  server down at startup; the old stdio process exiting on restart; discover
+  probes that never finish. The fetch-owner cancel test waits on a signal
+  instead of counting yields.
+
 ## [0.28.0] — 2026-12-05
 
 The stable release of the 0.27.2-dev series; each dev entry below has the

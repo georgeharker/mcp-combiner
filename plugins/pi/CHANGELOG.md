@@ -6,6 +6,13 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.28.1-dev.1] - 2026-12-05
+
+No extension changes; released in lockstep with the combiner. Its fixes
+include stdio servers no longer leaking a process per restart, OAuth servers
+recovering after being down at startup, and allow-list filters hiding the
+`neovim_*` tools; see the combiner changelog.
+
 ## [0.28.0] - 2026-12-05
 
 The stable release of the 0.27.2-dev series; each dev entry below has the
