@@ -14,7 +14,8 @@ The combiner translates between the eras for a new-revision client (design:
 (:mod:`mcp_combiner.asks`, :mod:`mcp_combiner.heldcalls`). It is still offered
 only on request: by default the HTTP app answers ``server/discover`` with no
 supported versions, so a client that probes (Claude Code does) falls back to
-the handshake. ``MCP_COMBINER_OFFER_2026=1`` lifts the pin.
+the handshake. ``"clientProtocol": "auto"`` in the config, or
+``MCP_COMBINER_CLIENT_PROTOCOL=auto``, lifts the pin.
 
 Only the HTTP app is pinned: on an in-memory transport one duplex stream would
 carry both the probe and the session, and the probe opens a new-era connection
@@ -33,17 +34,30 @@ from mcp.types import DiscoverResult, RequestParams, ServerCapabilities
 
 logger = logging.getLogger("mcp-combiner")
 
-OFFER_2026_ENV = "MCP_COMBINER_OFFER_2026"
+#: What the combiner offers its clients, overriding the config's
+#: ``clientProtocol``: ``handshake`` or ``auto``.
+CLIENT_PROTOCOL_ENV = "MCP_COMBINER_CLIENT_PROTOCOL"
+
+
+def client_protocol() -> str:
+    """What the combiner offers its clients: ``"handshake"`` or ``"auto"``
+    (2026-07-28 too). ``MCP_COMBINER_CLIENT_PROTOCOL`` wins, then the config's
+    top-level ``clientProtocol``; the default is ``handshake``."""
+    env = os.environ.get(CLIENT_PROTOCOL_ENV, "").strip().lower()
+    if env in ("handshake", "auto"):
+        return env
+    if env:
+        logger.warning("%s=%r isn't handshake or auto; ignored", CLIENT_PROTOCOL_ENV, env)
+    from mcp_combiner.runtime import RUNTIME
+
+    if RUNTIME.config is not None and RUNTIME.config.client_protocol == "auto":
+        return "auto"
+    return "handshake"
 
 
 def offers_2026_era() -> bool:
-    """Whether the combiner offers the 2026-07-28 revision to its clients: the
-    config's top-level ``"offer2026": true``, or ``MCP_COMBINER_OFFER_2026``."""
-    if os.environ.get(OFFER_2026_ENV, "").strip().lower() in ("1", "true", "yes"):
-        return True
-    from mcp_combiner.runtime import RUNTIME
-
-    return bool(RUNTIME.config is not None and RUNTIME.config.offer_2026)
+    """Whether the combiner offers the 2026-07-28 revision to its clients."""
+    return client_protocol() == "auto"
 
 
 async def _handshake_only_discover(
@@ -58,12 +72,12 @@ def pin_handshake_era(combiner: FastMCP[Any], *, force: bool = False) -> None:
     Uses the mcp lowlevel server's public ``add_request_handler``, reached via
     fastmcp's ``_mcp_server`` (fastmcp's own route into it). If a fastmcp
     upgrade moves it, the era e2e test fails loudly. ``force`` pins regardless
-    of ``MCP_COMBINER_OFFER_2026`` (the mock server's own handshake pin).
+    of the client-protocol setting (the mock server's own handshake pin).
     """
     if offers_2026_era() and not force:
         logger.warning(
-            "offering the 2026-07-28 revision to clients (%s or the config's offer2026)",
-            OFFER_2026_ENV,
+            "offering the 2026-07-28 revision to clients (%s=auto, or clientProtocol: auto)",
+            CLIENT_PROTOCOL_ENV,
         )
         return
     combiner._mcp_server.add_request_handler(

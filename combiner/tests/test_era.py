@@ -3,7 +3,7 @@
 A client that probes ``server/discover`` (fastmcp's default ``mode='auto'``,
 Claude Code) must fall back to the stateful ``initialize`` handshake, so it
 keeps ``tools/list_changed``, elicitation and per-session broadcasts. The
-control run with ``MCP_COMBINER_OFFER_2026=1`` proves the pin is what makes the
+control run with ``MCP_COMBINER_CLIENT_PROTOCOL=auto`` proves the pin is what makes the
 difference: the same client then negotiates 2026-07-28.
 """
 
@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import mcp.types as mt
 import pytest
@@ -38,7 +38,7 @@ from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSI
 
 from mcp_combiner import upstream_era
 from mcp_combiner.config import ServerConfig
-from mcp_combiner.era import OFFER_2026_ENV
+from mcp_combiner.era import CLIENT_PROTOCOL_ENV
 from mcp_combiner.isolated import REGISTRY, ParkedSession
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 from mcp_combiner.toolcache import namespace_uri, un_namespace_uri
@@ -64,17 +64,17 @@ async def test_auto_client_falls_back_to_the_handshake(procs: ProcFactory, tmp_p
 async def test_offer_flag_lets_an_auto_client_negotiate_2026(
     procs: ProcFactory, tmp_path: Path
 ) -> None:
-    version = await _negotiated(procs, tmp_path, {OFFER_2026_ENV: "1"})
+    version = await _negotiated(procs, tmp_path, {CLIENT_PROTOCOL_ENV: "auto"})
     assert version in MODERN_PROTOCOL_VERSIONS
 
 
-async def test_offer2026_in_the_config_lets_an_auto_client_negotiate_2026(
+async def test_client_protocol_auto_lets_an_auto_client_negotiate_2026(
     procs: ProcFactory, tmp_path: Path
 ) -> None:
-    """The top-level "offer2026": true in servers.json does what the env var does."""
+    """The top-level "clientProtocol": "auto" in servers.json does what the env var does."""
     config = write_servers_config(tmp_path / "servers.json", {})
     raw = json.loads(config.read_text())
-    raw["offer2026"] = True
+    raw["clientProtocol"] = "auto"
     config.write_text(json.dumps(raw))
     combiner = await procs.start_combiner(config)
     async with Client(combiner.mcp_url) as client:
@@ -82,12 +82,12 @@ async def test_offer2026_in_the_config_lets_an_auto_client_negotiate_2026(
     assert version in MODERN_PROTOCOL_VERSIONS
 
 
-def test_offer2026_must_be_a_boolean(tmp_path: Path) -> None:
+def test_client_protocol_must_be_handshake_or_auto(tmp_path: Path) -> None:
     from mcp_combiner.config import CombinerConfig
 
     config = tmp_path / "servers.json"
-    config.write_text(json.dumps({"mcpServers": {}, "offer2026": "yes"}))
-    with pytest.raises(ValueError, match="offer2026"):
+    config.write_text(json.dumps({"mcpServers": {}, "clientProtocol": "2026"}))
+    with pytest.raises(ValueError, match="clientProtocol"):
         CombinerConfig.load(str(config))
 
 
@@ -97,7 +97,7 @@ async def test_listen_stream_gets_per_chat_tool_changes_only(
     """A 2026-era chat's subscriptions/listen stream receives tools/list_changed
     when its own tool set changes — and another chat's stream does not."""
     config = write_servers_config(tmp_path / "servers.json", {"mockup": stdio_mock_entry("mockup")})
-    combiner = await procs.start_combiner(config, env={OFFER_2026_ENV: "1"})
+    combiner = await procs.start_combiner(config, env={CLIENT_PROTOCOL_ENV: "auto"})
     await combiner.wait_server_state("mockup", ("ready",))
 
     async with (
@@ -141,7 +141,7 @@ async def _consent_combiner(procs: ProcFactory, tmp_path: Path) -> CombinerHandl
     entry = stdio_mock_entry("mockup", tools_path=tools)
     entry["permissions"] = {"elicit": ["greet"]}
     config = write_servers_config(tmp_path / "servers.json", {"mockup": entry})
-    combiner = await procs.start_combiner(config, env={OFFER_2026_ENV: "1"})
+    combiner = await procs.start_combiner(config, env={CLIENT_PROTOCOL_ENV: "auto"})
     await combiner.wait_server_state("mockup", ("ready",))
     return combiner
 
@@ -200,7 +200,7 @@ async def _held_combiner(
     )
     combiner = await procs.start_combiner(
         config,
-        env={**FAST_TIMING_ENV, OFFER_2026_ENV: "1", **(extra_env or {})},
+        env={**FAST_TIMING_ENV, CLIENT_PROTOCOL_ENV: "auto", **(extra_env or {})},
         extra_args=["--log-file", str(tmp_path / "combiner.log")],
     )
     await combiner.wait_server_state("mockup", ("ready",))
@@ -313,7 +313,7 @@ async def _reverse_combiner(
     if permissions is not None:
         entry["permissions"] = permissions
     config = write_servers_config(tmp_path / "servers.json", {"mockup": entry})
-    env = {OFFER_2026_ENV: "1"} if offer_downstream else None
+    env = {CLIENT_PROTOCOL_ENV: "auto"} if offer_downstream else None
     combiner = await procs.start_combiner(
         config, env=env, extra_args=["--log-file", str(tmp_path / "combiner.log")]
     )
@@ -578,7 +578,7 @@ class TestSessionOwningUpstream:
             sid = await _mint(c)
             await c.call_tool("mockup_mock__remember", {"value": "durable", "session_id": sid})
         combiner.terminate()
-        reborn = await procs.start_combiner(combiner.config_path, env={OFFER_2026_ENV: "1"})
+        reborn = await procs.start_combiner(combiner.config_path, env={CLIENT_PROTOCOL_ENV: "auto"})
         await reborn.wait_server_state("mockup", ("ready",))
         async with Client(f"{reborn.mcp_url}/chat-own-0003") as c:
             assert _text(await c.call_tool("mockup_mock__recall", {"session_id": sid})) == "durable"
@@ -632,7 +632,7 @@ async def _listening_upstream(
     mock = await procs.start_http_mock("mockup", offer_2026=True)
     config = write_servers_config(tmp_path / "servers.json", {"mockup": http_mock_entry(mock.port)})
     env = {
-        **({OFFER_2026_ENV: "1"} if offer_downstream else {}),
+        **({CLIENT_PROTOCOL_ENV: "auto"} if offer_downstream else {}),
         **(FAST_TIMING_ENV if fast else {}),
     }
     combiner = await procs.start_combiner(
@@ -737,3 +737,33 @@ class TestResourceInterest:
         interest.remove([WIDGET_NAMESPACED])
         assert interest.upstream_uris("mockup") == []
         assert changes == [frozenset({WIDGET_NAMESPACED}), frozenset()]
+
+
+@pytest.mark.parametrize(
+    ("config_value", "env_value", "expected"),
+    [
+        (None, None, "handshake"),
+        ("auto", None, "auto"),
+        ("auto", "handshake", "handshake"),
+        (None, "auto", "auto"),
+        ("auto", "nonsense", "auto"),
+    ],
+    ids=["default", "config-auto", "env-overrides-to-handshake", "env-auto", "bad-env-ignored"],
+)
+def test_client_protocol_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+    config_value: Literal["handshake", "auto"] | None,
+    env_value: str | None,
+    expected: str,
+) -> None:
+    from mcp_combiner import era
+    from mcp_combiner.config import CombinerConfig
+    from mcp_combiner.runtime import RUNTIME
+
+    config = CombinerConfig(client_protocol=config_value) if config_value else CombinerConfig()
+    monkeypatch.setattr(RUNTIME, "config", config)
+    if env_value is None:
+        monkeypatch.delenv(CLIENT_PROTOCOL_ENV, raising=False)
+    else:
+        monkeypatch.setenv(CLIENT_PROTOCOL_ENV, env_value)
+    assert era.client_protocol() == expected

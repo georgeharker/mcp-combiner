@@ -36,7 +36,7 @@ export type CombinerBlock = {
 /** Which MCP revision the extension speaks to the combiner: "auto" (pi-mcp's
  *  default: the initialize handshake, which the combiner always accepts) or
  *  "2026-07-28" (the stateless revision; the combiner must offer it: its config's
- *  "offer2026": true or MCP_COMBINER_OFFER_2026=1). */
+ *  "clientProtocol": "auto" or MCP_COMBINER_CLIENT_PROTOCOL=auto). */
 export type CombinerProtocol = "auto" | "2026-07-28"
 
 export function asProtocol(value: unknown): CombinerProtocol | undefined {

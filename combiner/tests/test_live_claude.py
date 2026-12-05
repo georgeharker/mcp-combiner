@@ -38,7 +38,7 @@ from conftest import (
     write_tools_spec,
 )
 
-from mcp_combiner.era import OFFER_2026_ENV
+from mcp_combiner.era import CLIENT_PROTOCOL_ENV
 
 pytestmark = [
     pytest.mark.live_claude,
@@ -76,7 +76,7 @@ async def _combiner(
     config = write_servers_config(tmp_path / "servers.json", {"mockup": entry})
     env = {**FAST_TIMING_ENV, "MCP_COMBINER_AUTH_TOKEN": BEARER}
     if offer_2026:
-        env[OFFER_2026_ENV] = "1"
+        env[CLIENT_PROTOCOL_ENV] = "auto"
     combiner = await procs.start_combiner(
         config,
         env=env,

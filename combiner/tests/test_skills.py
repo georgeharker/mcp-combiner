@@ -23,7 +23,7 @@ from mcp.types import TextResourceContents
 from mcp_types import METHOD_NOT_FOUND
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
-from mcp_combiner.era import OFFER_2026_ENV
+from mcp_combiner.era import CLIENT_PROTOCOL_ENV
 from mcp_combiner.middleware import URI_PREFIX_META
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 from mcp_combiner.skills_extension import entry_from
@@ -281,7 +281,7 @@ async def test_skills_list_and_get_follow_the_chats_view(
     the served manifest."""
     write_skill(tmp_path / "skills")
     combiner = await start(
-        procs, tmp_path, {"mockup": tmp_path / "skills"}, env={OFFER_2026_ENV: "1"}
+        procs, tmp_path, {"mockup": tmp_path / "skills"}, env={CLIENT_PROTOCOL_ENV: "auto"}
     )
     uri = "skill://mockup/demo-skill/SKILL.md"
     a = Client(f"{combiner.mcp_url}/chat-sk26-aaaa", extensions=[SkillsClientExtension()])

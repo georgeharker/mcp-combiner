@@ -12,7 +12,7 @@ entry also summarises the combiner's changes; the full list is in
 
 - **Opt in to MCP 2026-07-28 with the combiner**: `"protocol": "2026-07-28"`
   via `PI_MCP_COMBINER_PROTOCOL`, the settings file, or the combiner entry in
-  `mcp.json`. The combiner must offer it (`"offer2026": true`). Default
+  `mcp.json`. The combiner must offer it (`"clientProtocol": "auto"`). Default
   `"auto"` keeps the handshake. Tested against the combiner: tool calls,
   mid-call questions (as `InputRequiredResult`, answered by the extension's
   handlers), the `skill://` prefix filter and `skills/list`.

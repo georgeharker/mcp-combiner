@@ -31,7 +31,7 @@ from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
-from mcp_combiner.era import OFFER_2026_ENV
+from mcp_combiner.era import CLIENT_PROTOCOL_ENV
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 
 pytestmark = pytest.mark.e2e
@@ -54,7 +54,7 @@ async def _combiner(
     config = write_servers_config(tmp_path / "servers.json", {"mockup": entry})
     combiner = await procs.start_combiner(
         config,
-        env={**({OFFER_2026_ENV: "1"} if offer_downstream else {}), **(env or {})},
+        env={**({CLIENT_PROTOCOL_ENV: "auto"} if offer_downstream else {}), **(env or {})},
         extra_args=["--log-file", str(tmp_path / "combiner.log")],
     )
     await combiner.wait_server_state("mockup", ("ready",))

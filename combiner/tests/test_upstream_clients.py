@@ -15,7 +15,7 @@ from fakes import content_text
 from fastmcp import Client
 from fastmcp.client.elicitation import ElicitResult
 
-from mcp_combiner.era import OFFER_2026_ENV
+from mcp_combiner.era import CLIENT_PROTOCOL_ENV
 from mcp_combiner.inflight import TAG_KEY
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 
@@ -33,7 +33,7 @@ async def _combiner(
     config.write_text(json.dumps({"mcpServers": {"mockup": entry}}))
     combiner = await procs.start_combiner(
         config,
-        env={OFFER_2026_ENV: "1"} if offer_2026 else None,
+        env={CLIENT_PROTOCOL_ENV: "auto"} if offer_2026 else None,
         extra_args=["--log-file", str(tmp_path / "combiner.log")],
     )
     await combiner.wait_server_state("mockup", ("ready",), timeout=60.0)

@@ -273,8 +273,8 @@ The extension speaks the `initialize` handshake to the combiner by default. To u
 stateless 2026-07-28 revision instead (mid-call questions answered inside the call,
 `subscriptions/listen`, `skills/list`), turn it on at both ends:
 
-- **the combiner:** `"offer2026": true` at the top level of its config (or
-  `MCP_COMBINER_OFFER_2026=1`). This offers 2026 to every client that asks for it,
+- **the combiner:** `"clientProtocol": "auto"` at the top level of its config (or
+  `MCP_COMBINER_CLIENT_PROTOCOL=auto`). This offers 2026 to every client that asks for it,
   Claude Code included;
 - **the extension:** `"protocol": "2026-07-28"`, from (highest first)
   `PI_MCP_COMBINER_PROTOCOL`, the settings file (`mcp-combiner.json`), or the combiner

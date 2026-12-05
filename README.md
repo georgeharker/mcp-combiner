@@ -426,9 +426,9 @@ Upstreams on the handshake push over their session as before.
 
 #### Offering 2026 to clients
 
-The combiner itself answers clients on the handshake unless `"offer2026": true`
-is set at the top level of its config (or it is started with
-`MCP_COMBINER_OFFER_2026=1`) — until then a client that would negotiate
+The combiner itself answers clients on the handshake unless
+`"clientProtocol": "auto"` is set at the top level of its config (the default is
+`"handshake"`; `MCP_COMBINER_CLIENT_PROTOCOL=handshake|auto` overrides the config) — until then a client that would negotiate
 2026-07-28 falls back to the handshake. The offer is combiner-wide: every client
 that negotiates 2026 gets it (Claude Code does by default; the Pi extension only
 when its `protocol` is `"2026-07-28"`). With the

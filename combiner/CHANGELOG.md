@@ -4,12 +4,26 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [Unreleased]
+
+### Changed
+
+- **`"offer2026": true` is now `"clientProtocol": "auto"`** (renamed before
+  any stable release; `offer2026` was only in 0.27.2-dev.1). The values match
+  the per-server `protocol` field's style: `"handshake"` (default) or
+  `"auto"`.
+- **`MCP_COMBINER_CLIENT_PROTOCOL=handshake|auto`** replaces
+  `MCP_COMBINER_OFFER_2026`, which is removed: set
+  `MCP_COMBINER_CLIENT_PROTOCOL=auto` (or `"clientProtocol": "auto"` in the
+  config) instead. It overrides the config either way.
+
 ## [0.27.2-dev.1] — 2026-12-04
 
 ### Added
 
-- **`"offer2026": true` in the config** offers the 2026-07-28 revision to
-  clients, as `MCP_COMBINER_OFFER_2026=1` does. Either turns it on.
+- **`"clientProtocol"` in the config** chooses what the combiner offers its
+  clients: `"handshake"` (default) or `"auto"` (the 2026-07-28 revision too;
+  each client picks). `MCP_COMBINER_OFFER_2026=1` also means `"auto"`.
 - **The Pi extension can speak 2026-07-28 to the combiner** (opt-in; see
   `plugins/pi/CHANGELOG.md`).
 

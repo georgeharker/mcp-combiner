@@ -1263,9 +1263,11 @@ class CombinerConfig(BaseModel):
     """Global tool-call permission policy applied to every server, unless a
     server overrides it.  ``None`` (default) means **off** — no gate, identical
     to pre-feature behavior.  See :class:`PermissionPolicy`."""
-    #: Offer the 2026-07-28 revision to clients (top-level ``"offer2026": true``;
-    #: ``MCP_COMBINER_OFFER_2026=1`` also turns it on).
-    offer_2026: bool = False
+    #: Which MCP revisions the combiner offers its clients (top-level
+    #: ``"clientProtocol"``): ``"handshake"`` (default) only the initialize
+    #: handshake; ``"auto"`` the 2026-07-28 revision too, each client picking.
+    #: ``MCP_COMBINER_CLIENT_PROTOCOL`` overrides it.
+    client_protocol: Literal["handshake", "auto"] = "handshake"
     #: Collections that LOADED on this machine (their ``when`` matched), by name.
     collections: dict[str, CollectionConfig] = Field(default_factory=dict)
     config_path: str = ""
@@ -1382,9 +1384,11 @@ class CombinerConfig(BaseModel):
             )
         web_auth = WebAuthConfig.from_dict(raw_web_auth or {})
 
-        raw_offer = raw.get("offer2026", False)
-        if not isinstance(raw_offer, bool):
-            raise ValueError(f"offer2026 must be true or false; got {raw_offer!r}")
+        client_protocol = raw.get("clientProtocol", "handshake")
+        if client_protocol not in ("handshake", "auto"):
+            raise ValueError(
+                f'clientProtocol must be "handshake" or "auto"; got {client_protocol!r}'
+            )
 
         return cls(
             servers=servers,
@@ -1398,7 +1402,7 @@ class CombinerConfig(BaseModel):
             permissions=permissions,
             collections=collections,
             config_path=str(path),
-            offer_2026=raw_offer,
+            client_protocol=client_protocol,
         )
 
     def effective_policy(self, server_name: str) -> ResolvedPolicy:
