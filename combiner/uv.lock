@@ -700,7 +700,7 @@ wheels = [
 
 [[package]]
 name = "mcp-combiner"
-version = "0.28.0"
+version = "0.28.1-dev.1"
 source = { editable = "." }
 dependencies = [
     { name = "fastmcp" },
