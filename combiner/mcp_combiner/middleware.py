@@ -1055,7 +1055,9 @@ def _hide_for_chat(
 
 
 def _with_reset_notice(result: ToolResult, server: str | None) -> ToolResult:
-    """Prepend the chat's pending state-reset note for *server*, if any."""
+    """Append the chat's pending state-reset note for *server*, if any. After
+    the result, not before it: a client or model that reads the first block as
+    the tool's payload (often JSON) must still find the payload there."""
     token = _chat_token()
     if not server or not token:
         return result
@@ -1067,7 +1069,7 @@ def _with_reset_notice(result: ToolResult, server: str | None) -> ToolResult:
     note = resetnotice.consume(server, token)
     if note is None:
         return result
-    result.content = [mt.TextContent(type="text", text=note), *result.content]
+    result.content = [*result.content, mt.TextContent(type="text", text=note)]
     return result
 
 

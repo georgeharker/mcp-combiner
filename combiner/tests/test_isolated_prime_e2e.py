@@ -149,7 +149,7 @@ async def test_a_chat_whose_session_died_gets_a_fresh_one_on_its_next_call(
         texts = [getattr(c, "text", "") for c in result.content]
         assert any("after" in t for t in texts)
         # The chat is told its state on mockup was reset, once.
-        assert texts[0].startswith("Note: mockup's per-chat state for this chat was reset")
+        assert texts[-1].startswith("Note: mockup's per-chat state for this chat was reset")
         again = await client.call_tool("mockup_echo", {"message": "again"})
         assert not any("per-chat state" in getattr(c, "text", "") for c in again.content)
 
@@ -179,4 +179,4 @@ async def test_a_restart_is_noted_on_each_chats_next_call(
         await combiner.wait_server_state("mockup", ("ready",), timeout=60.0)
         result = await client.call_tool("mockup_echo", {"message": "after"})
         texts = [getattr(c, "text", "") for c in result.content]
-        assert texts[0].startswith("Note: mockup's per-chat state for this chat was reset")
+        assert texts[-1].startswith("Note: mockup's per-chat state for this chat was reset")

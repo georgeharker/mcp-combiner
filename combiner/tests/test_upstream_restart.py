@@ -182,7 +182,8 @@ class TestRestartMetaTool:
         # The chat is told, once, that its state there was reset.
         async with _chat() as c:
             text = await _text(c, "mockup_greet", {"who": "b"})
-            assert text.startswith("Note: mockup's per-chat state") and text.endswith("Hello, b!")
+            # The result first, the note after it.
+            assert text.startswith("Hello, b!") and "Note: mockup's per-chat state" in text
             assert await _text(c, "mockup_greet", {"who": "c"}) == "Hello, c!"
 
     @requires_sharedserver
