@@ -6,6 +6,28 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.28.0] - 2026-12-05
+
+The stable release of the 0.27.2-dev series; each dev entry below has the
+detail. Upgrading from 0.27.x:
+
+- **The extension speaks MCP 2026-07-28 when the combiner offers it**, which
+  the combiner now does by default. `"protocol"` (from
+  `PI_MCP_COMBINER_PROTOCOL`, the settings file, or the combiner entry in
+  `mcp.json`) is `"auto"` by default: 2026 when offered, else the
+  handshake, and the handshake if a 2026 connect fails. `"stateless"` (or
+  `"2026-07-28"`) is 2026 only, with no fallback; `"stateful"` is the
+  handshake only.
+- On 2026, mid-call questions are answered inside the call, changes arrive on
+  `subscriptions/listen`, and `skills/list` is available.
+
+### Fixed
+
+- **Widgets open and render on both protocols**: the extension reads fastmcp
+  4's log message shape, asks for `info` logs on 2026, and (combiner fixes)
+  widgets no longer stay on their spinner or show "Connection lost" when a
+  chat opens several.
+
 ## [0.27.2-dev.10] - 2026-12-05
 
 ### Fixed

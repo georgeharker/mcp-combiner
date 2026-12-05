@@ -4,6 +4,42 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.28.0] — 2026-12-05
+
+The stable release of the 0.27.2-dev series; each dev entry below has the
+detail. Upgrading from 0.27.x, the changes to know:
+
+- **The combiner offers MCP 2026-07-28 to its clients by default**
+  (`"clientProtocol": "auto"`), alongside the `initialize` handshake. Clients
+  that prefer 2026 (Claude Code, the Pi extension) get it; handshake-only
+  clients (the Neovim plugin, OpenCode) are unaffected. Clients and upstreams
+  on different revisions are bridged both ways: tool calls, mid-call
+  questions, widgets and per-session state.
+- **Protocol settings are named by behaviour**: `auto` (both), `stateful` (the
+  handshake only), `stateless` (2026-07-28 only; `"2026-07-28"` is accepted
+  too), for a server's `protocol` and for `clientProtocol` /
+  `MCP_COMBINER_CLIENT_PROTOCOL`. A server's 0.27 values `legacy` and `2026`
+  are still read, with a warning.
+
+### Added
+
+- `"clientProtocol"` in the config and `MCP_COMBINER_CLIENT_PROTOCOL`.
+  `"stateless"` offers only 2026-07-28 and refuses `initialize`.
+
+### Fixed
+
+- **Widgets**: no longer stuck on their loading spinner (the host page's own
+  `tool-input` arrived after the result and reset the widget); a second
+  widget in the same chat no longer shows "Connection lost"; a held call's
+  widget receives the call's own arguments; widget messages sent as
+  `{type, method, params}` are recorded with their details.
+- A 2026-07-28 chat is logged once, by its token, rather than on every
+  request. Slow listings are reported only once the combiner has settled.
+- The mock's test widget completes the MCP-apps handshake
+  (`ui/notifications/initialized`).
+- CI: the cancellation audit test opens its per-chat upstream before timing
+  out a call (it failed on the slower CI runner since late November).
+
 ## [0.27.2-dev.10] — 2026-12-05
 
 ### Fixed
