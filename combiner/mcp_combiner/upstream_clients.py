@@ -238,8 +238,12 @@ class PersistentClient:
     async def _drop(self) -> None:
         stack, self._stack, self._client = self._stack, None, None
         if stack is not None:
-            with contextlib.suppress(Exception):
+            try:
                 await stack.aclose()
+            except Exception:  # noqa: BLE001 — closing never fails the caller
+                logger.warning(
+                    "Upstream '%s': closing the old client failed", self._server, exc_info=True
+                )
 
     async def close(self) -> None:
         async with self._lock:
@@ -267,7 +271,13 @@ def persistent_stdio(
     from mcp_combiner.upstream_session import UpstreamStdioTransport
 
     def make() -> Client[Any]:
-        return build(server, UpstreamStdioTransport(command=command, args=args, env=env), mode=mode)
+        # keep_alive off: the holder keeps this client entered for its whole
+        # life, so leaving that context (close, remount, restart) must end the
+        # process. With fastmcp's default (on) it only ended the session and
+        # the old process ran on beside its replacement: each restart_server
+        # leaked one.
+        transport = UpstreamStdioTransport(command=command, args=args, env=env, keep_alive=False)
+        return build(server, transport, mode=mode)
 
     return persistent(server, make)
 

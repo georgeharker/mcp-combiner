@@ -117,6 +117,9 @@ class TestRestartMetaTool:
             second = await _whoami(c)
         assert second["boot_count"] > first["boot_count"]
         assert second["pid"] != first["pid"]
+        # The old process is gone, not left running beside the new one (each
+        # restart used to leak a child: three todoist chains after three).
+        await _wait_pid_gone(first["pid"], timeout=10.0)
 
     async def test_http_restart_reconnects_same_process(
         self, procs: ProcFactory, tmp_path: Path
