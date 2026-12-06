@@ -121,6 +121,7 @@ Pi-side knobs (see [`settings.example.json`](./settings.example.json)):
 | `mcpFooterKey`    | `"mcp"`  | The `ctx.ui.setStatus` key the footer publishes under (the slot oh-my-posh-style footers aggregate).      |
 | `url`             | —        | Explicit combiner URL. Env wins.                                                                          |
 | `notify`          | `true`   | Surface lifecycle messages via the Pi UI.                                                                 |
+| `sampling`        | `{"approval": "ask", "context": false}` | Answering servers' sampling requests; see [Sampling](#sampling). |
 
 ### 2. Shared MCP config ladder — read-only
 
@@ -201,6 +202,9 @@ The recognized `mcp-combiner` entry carries connection + per-project exposure:
 | `PI_MCP_COMBINER_MANAGE`                        | `true`            | `false` → don't launch (combiner runs elsewhere).                  |
 | `PI_MCP_COMBINER_INSTRUCTIONS`                  | `true`            | `false` → skip the system-prompt directive.                        |
 | `PI_MCP_COMBINER_NOTIFY`                        | `true`            | `false` → don't surface messages via the Pi UI.                    |
+| `PI_MCP_COMBINER_SAMPLING`                      | _(settings)_      | `ask` / `auto` / `off`: sampling approval.                         |
+| `PI_MCP_COMBINER_SAMPLING_CONTEXT`              | _(settings)_      | `1` / `0`: whether `includeContext` may add the conversation.      |
+| `PI_MCP_COMBINER_SAMPLING_MODEL`                | _(settings)_      | `provider/id` to sample with (default: the session's model).       |
 | `SHAREDSERVER_BIN` / `SHAREDSERVER_LOCKDIR`     | _(auto)_          | `sharedserver` binary / lock dir.                                  |
 
 `servers.json` auto-probe: `$PI_MCP_COMBINER_CONFIG` →
@@ -295,6 +299,34 @@ handshake if a 2026 connect fails. `"stateless"` (or `"2026-07-28"`) is only 202
 fallback: it fails against a combiner that doesn't offer it). `"stateful"` is only the
 handshake. The combiner offers 2026 unless its config says
 `"clientProtocol": "stateful"`.
+
+## Sampling
+
+A server can ask the client's model to generate a reply (`sampling/createMessage`:
+messages, a system prompt, `maxTokens`, and optionally tools the model may call).
+The extension answers it with Pi's model registry, i.e. your configured providers
+and credentials, on both protocol revisions. Settings (`"sampling"` in
+`mcp-combiner.json`, or the env variables above):
+
+```jsonc
+{
+  "sampling": {
+    "approval": "ask", // "ask": confirm the request, then the reply before it is sent;
+                       // "auto": no dialogs (logged); "off": sampling isn't offered
+    "context": false,  // true: a request with includeContext "thisServer"/"allServers"
+                       // gets the recent conversation (text only) in its system prompt
+    "model": "anthropic/claude-sonnet-4-5" // optional; default: the session's model
+  }
+}
+```
+
+The dialog names who is asking: the upstream server on the handshake revision (the
+combiner tags it), or the tool call the request arrived in on 2026-07-28 (whose wire
+format has no room for the tag). `modelPreferences` hints are advisory and not
+followed: a server doesn't choose what you pay for. Tool-enabled sampling is
+supported: the model's tool calls go back to the server, which runs them and asks
+again. `approval` and `context` decide the declared capability, so they take effect
+at the next connect.
 
 ## Chat identity
 

@@ -35,6 +35,7 @@ import type {
     ExtensionAPI,
     ExtensionCommandContext,
     ExtensionContext,
+    ExtensionUIContext,
     SessionShutdownEvent,
     SessionStartEvent,
     CommandSpec,
@@ -50,6 +51,7 @@ import { NativeCombinerConnection, activateNativeMode, waitForRegistration } fro
 import { createMcpTool } from "./client/proxy-tool.js"
 import { openInBrowser } from "./client/widget-support.js"
 import { agentDir, loadSettings, settingsPath } from "./client/settings.js"
+import { transcriptOf, type SamplingDeps } from "./client/sampling.js"
 import { asProtocol, resolveSessionConfig, type SessionConfig } from "./client/config-ladder.js"
 import {
     collectionCall,
@@ -193,6 +195,7 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
             defaultUrl: defaultCombinerUrl(),
         })
         connection = new NativeCombinerConnection(connInputsFor(sessionCfg), clientLog)
+        connection.configureSampling(settings.sampling)
         if (combinerProcess) {
             const proc = combinerProcess
             const conn = connection
@@ -368,6 +371,7 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 uiNotify = notify && ctx.hasUI && ctxUi?.notify ? (m, l) => ctxUi?.notify?.(m, l) : undefined
                 uiCtx = ctxUi
                 conn.bindUi({ hasUI: ctx.hasUI && Boolean(ctxUi?.select && ctxUi?.input), ui: ctxUi })
+                conn.bindSampling(samplingDepsFor(ctx, ctxUi, settings.sampling.model, clientLog))
                 // Per-session config re-resolution: worktrees and project switches read
                 // THEIR project layers (.mcp.json / .pi/mcp.json); a changed URL rebinds.
                 sessionCfg = resolveSessionConfig({
@@ -1023,5 +1027,43 @@ function makeLog(ctx: ExtensionContext, notify: boolean): LogFn {
         } else if (level === "error" || level === "warn") {
             process.stderr.write(`${line}\n`)
         }
+    }
+}
+
+/** The session's model access for answering sampling requests. Captured once at
+ *  session_start (ctx getters assert staleness later); the active model is read
+ *  per request so a /model switch applies, falling back to the one seen here. */
+function samplingDepsFor(
+    ctx: ExtensionContext,
+    ui: ExtensionUIContext | undefined,
+    configuredModel: string | undefined,
+    log: LogFn,
+): Omit<SamplingDeps, "settings"> {
+    const registry = ctx.modelRegistry
+    const sessions = ctx.sessionManager
+    let seenModel = ctx.model
+    const confirm = ctx.hasUI && ui?.confirm ? ui.confirm.bind(ui) : undefined
+    return {
+        model: () => {
+            if (configuredModel && registry) {
+                const slash = configuredModel.indexOf("/")
+                const found = registry.find(configuredModel.slice(0, slash), configuredModel.slice(slash + 1))
+                if (found) return found
+                log("warn", `sampling: model ${configuredModel} not found; using the session's model`)
+            }
+            try {
+                seenModel = ctx.model ?? seenModel
+            } catch {
+                // a stale ctx: keep the model seen last
+            }
+            return seenModel
+        },
+        complete: (model, context, options) => {
+            if (!registry) return Promise.reject(new Error("this pi has no model registry for extensions"))
+            return registry.complete(model, context, options)
+        },
+        transcript: () => transcriptOf(sessions?.buildContextEntries?.() ?? []),
+        confirm: confirm ? (title, message) => confirm(title, message) : undefined,
+        log: (level, message) => log(level, message),
     }
 }

@@ -8,6 +8,8 @@
 // (https://pi.dev/docs/latest/extensions). Compiled with the package tsconfig
 // (plugins/pi/tsconfig.json) — `npx tsc --noEmit` is the authoritative gate.
 
+import type { PiAssistantReply, PiCompleteOptions, PiContext, PiModel } from "./client/sampling.js"
+
 export type SessionStartReason = "startup" | "reload" | "new" | "resume" | "fork"
 export type SessionShutdownReason = "quit" | "reload" | "new" | "resume" | "fork"
 
@@ -41,6 +43,15 @@ export type ExtensionContext = {
     sessionManager?: {
         getSessionId(): string | undefined
         getSessionFile(): string | undefined
+        /** Active branch entries, compaction applied (read for sampling context). */
+        buildContextEntries?(): unknown[]
+    }
+    /** The session's active model (sampling's default model). */
+    model?: PiModel
+    /** Pi's model registry: sampling runs completions through it. */
+    modelRegistry?: {
+        find(provider: string, modelId: string): PiModel | undefined
+        complete(model: PiModel, context: PiContext, options?: PiCompleteOptions): Promise<PiAssistantReply>
     }
 }
 

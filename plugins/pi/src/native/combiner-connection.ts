@@ -24,6 +24,7 @@
 // design (per-server config + handler-availability negotiation) remains the ecosystem
 // endgame; this class is what the extension ships until and after that lands.
 
+import { AsyncLocalStorage } from "node:async_hooks"
 import { appendFileSync } from "node:fs"
 import { basename } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -38,6 +39,13 @@ import {
     type McpTransport,
 } from "@earendil-works/pi-mcp"
 import { handleElicitation, type ElicitResponse, type ElicitUi } from "../client/elicitation.js"
+import { DEFAULT_SAMPLING, handleSampling, type SamplingDeps, type SamplingSettings } from "../client/sampling.js"
+
+/** The tool a request is running for: a stateless-revision input request
+ *  (sampling, say) is answered inside its call, so the dialog can name it. */
+const runningTool = new AsyncLocalStorage<string>()
+/** _meta key the combiner names the asking upstream under (handshake asks). */
+const SERVER_META_KEY = "com.georgeharker.mcp-combiner/server"
 import type { CombinerConnection } from "../client/types.js"
 import type { ServerFilter } from "../client/config-ladder.js"
 
@@ -243,6 +251,10 @@ export class NativeCombinerConnection implements CombinerConnection {
     private elicitUi: ElicitUi = { hasUI: false }
     /** The session's working folder, offered to servers as the chat's root. */
     private rootDir: string | undefined
+    /** Sampling: settings (fixed at load: they decide the declared capability)
+     *  and the session's model access (bound at session_start). */
+    private samplingSettings: SamplingSettings = DEFAULT_SAMPLING
+    private samplingDeps: Omit<SamplingDeps, "settings"> | undefined
     private token: string | undefined
     private client: McpClient | undefined
     /** Bumped by every reset: in-flight connects check it before publishing a client
@@ -433,6 +445,33 @@ export class NativeCombinerConnection implements CombinerConnection {
         }
     }
 
+    /** Sampling settings (call before the first connect: they decide whether the
+     *  capability is declared, and whether with context). */
+    configureSampling(settings: SamplingSettings): void {
+        this.samplingSettings = settings
+    }
+
+    /** The session's model access for sampling (called from session_start). */
+    bindSampling(deps: Omit<SamplingDeps, "settings">): void {
+        this.samplingDeps = deps
+    }
+
+    private samplingCapability(): Record<string, unknown> | undefined {
+        const s = this.samplingSettings
+        if (s.approval === "off") return undefined
+        return { ...(s.context ? { context: {} } : {}), tools: {} }
+    }
+
+    private async answerSampling(raw: unknown, signal: AbortSignal): Promise<Record<string, unknown>> {
+        const deps = this.samplingDeps
+        if (!deps) throw new Error("sampling isn't available yet (no session)")
+        const meta = isRecord(raw) && isRecord(raw._meta) ? raw._meta : undefined
+        const server = typeof meta?.[SERVER_META_KEY] === "string" ? (meta[SERVER_META_KEY] as string) : undefined
+        const tool = runningTool.getStore()
+        const asker = server ? `'${server}'` : tool ? `the server running ${tool}` : undefined
+        return handleSampling(raw, asker, { ...deps, settings: this.samplingSettings }, signal)
+    }
+
     private roots(): { uri: string; name: string }[] {
         const dir = this.rootDir
         return dir ? [{ uri: pathToFileURL(dir).href, name: basename(dir) || dir }] : []
@@ -582,7 +621,11 @@ export class NativeCombinerConnection implements CombinerConnection {
                 // Roots: the session's working folder (setRoot), asked by servers
                 // that scope to a project; listChanged because session_start can
                 // move it.
-                capabilities: { elicitation: {}, roots: { listChanged: true } },
+                capabilities: {
+                    elicitation: {},
+                    roots: { listChanged: true },
+                    ...(this.samplingCapability() ? { sampling: this.samplingCapability() } : {}),
+                },
                 roots: () => this.roots(),
                 // Widget holds keep a call in flight up to MCP_COMBINER_UI_HOLD_TIMEOUT
                 // (default 50s combiner-side); 90s headroom so the native call outlives it.
@@ -607,6 +650,12 @@ export class NativeCombinerConnection implements CombinerConnection {
                     return result as ElicitResult
                 },
             )
+
+            if (this.samplingCapability()) {
+                client.setRequestHandler("sampling/createMessage", (raw: unknown, { signal }: { signal: AbortSignal }) =>
+                    this.answerSampling(raw, signal),
+                )
+            }
 
             // pi-mcp's onNotification listeners receive the notification PARAMS directly
             // (not the raw envelope) — params shape for notifications/message is
@@ -918,9 +967,11 @@ export class NativeCombinerConnection implements CombinerConnection {
         args: Record<string, unknown> | undefined,
         options?: McpRequestOptions,
     ): Promise<CallToolResult> {
-        const result = await this.withStaleRetry(`callTool ${name}`, (c) => c.callTool(name, args, options), {
-            retryStaleOnly: true,
-        })
+        const result = await runningTool.run(name, () =>
+            this.withStaleRetry(`callTool ${name}`, (c) => c.callTool(name, args, options), {
+                retryStaleOnly: true,
+            }),
+        )
         if (!result.isError) return result
         const text = (result.content ?? [])
             .map((b) => (isRecord(b) && b.type === "text" && typeof b.text === "string" ? b.text : JSON.stringify(b)))
