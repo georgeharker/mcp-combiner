@@ -60,7 +60,7 @@ async def write_handover(path: str) -> None:
     Parking (not terminating) is what keeps the upstream session ids alive
     for the successor to resume.
     """
-    from mcp_combiner import nvim_proxy
+    from mcp_combiner import nvim_proxy, toggles
 
     await REGISTRY.close_all(terminate=False)
 
@@ -88,6 +88,9 @@ async def write_handover(path: str) -> None:
         "token_sampling": {
             token: policy.to_dict() for token, policy in RUNTIME.sessions.token_sampling.items()
         },
+        # Global collection / server toggles, with the file they were made
+        # against (kept by the successor unless the file changed).
+        "toggles": toggles.snapshot(RUNTIME.config) if RUNTIME.config is not None else {},
         "token_instances": token_instances,
         "instances": instances,
         "grants": RUNTIME.sessions.grants_snapshot(),
@@ -190,6 +193,10 @@ def load_handover(path: str) -> bool:
 
             logger.warning("handover: bad sampling setting for a chat; refusing its sampling")
             RUNTIME.sessions.token_sampling[str(token)] = SamplingPolicy(mode="no")
+
+    from mcp_combiner import toggles
+
+    toggles.restore(dict(payload.get("toggles", {})))
 
     restored_grants = RUNTIME.sessions.restore_grants(payload.get("grants", {}))
     logger.info("handover: restored %d consent grant(s)", restored_grants)

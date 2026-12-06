@@ -722,14 +722,19 @@ is on.
   start or stop the collection's servers; a server another collection that's
   on still needs keeps running. `combiner__collections` (`mcp-combiner
   collection list`) shows each collection, its servers, and what the calling
-  chat sees. Runtime changes last until the combiner restarts or reloads its
-  config, like `combiner__enable_server`.
+  chat sees. A global switch (and `combiner__enable_server` /
+  `combiner__disable_server`) outlives a config reload and a
+  `mcp-combiner restart`; it is dropped, and the file followed again, only when
+  the file changes that collection's `enabled` (or that server's `disabled`). A
+  cold start reads the file.
 - **Switching for one chat** — `combiner__session_enable_collection` /
   `combiner__session_disable_collection` turn a collection on or off for the
   calling chat only, and `combiner__session_reset_collection` makes it follow
   the combiner's setting again. Turning one on in a chat starts its servers if
   they weren't running; other chats don't see them unless the collection is on
-  for them too, and they stop once no chat (and no global setting) wants them.
+  for them too, and they stop once no chat (and no global setting) wants them. A chat's
+  choice survives a reload and a restart the same way: unless the file changes
+  that collection's `enabled`.
   Turning one off hides its servers from that chat only. Per-chat toggles of a
   single server win over the chat's collections: `combiner__session_enable_server`
   on a server the chat's collections hide turns it on there. A global

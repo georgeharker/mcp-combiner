@@ -360,8 +360,17 @@ def create_combiner(
         # raises AuthenticationError for all subsequent calls.
         # Servers in a collection run if it's on, or some chat (restored by a
         # handover) turned it on for itself.
-        from mcp_combiner import chatcollections
+        from mcp_combiner import chatcollections, toggles
 
+        if (
+            RUNTIME.collection_overrides
+            or RUNTIME.server_overrides
+            or (RUNTIME.handover_collections_file is not None)
+        ):
+            # A handover's global toggles and chat choices, kept unless the
+            # file changed in between.
+            toggles.carry_over(RUNTIME.handover_collections_file, config)
+            RUNTIME.handover_collections_file = None
         chatcollections.apply(config)
         chatcollections.ensure_sweeper()  # expires state of chats that are gone
         enabled = config.get_enabled_servers()

@@ -4,6 +4,17 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [Unreleased]
+
+### Changed
+
+- Global collection and server switches (`combiner__enable_collection`,
+  `combiner__enable_server` and their disable forms, `mcp-combiner collection
+  enable`) and chats' own collection choices now survive a config reload and a
+  `mcp-combiner restart`. They are dropped, and the file followed again, only
+  when the file changes that collection's `enabled` or that server's
+  `disabled`. They used to be lost on every reload and restart.
+
 ## [0.28.1-dev.3] — 2026-12-06
 
 ### Added

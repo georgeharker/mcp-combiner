@@ -595,6 +595,16 @@ class CombinerRuntime:
     #: (combiner__enable_server -> True, combiner__disable_server -> False):
     #: they win over collections, and a chat's demand never overrides an off.
     server_overrides: dict[str, bool] = field(default_factory=dict)
+    #: Each server override's file ``disabled`` when it was made: a reload or
+    #: handover keeps the override while the file still says the same
+    #: (mcp_combiner.toggles).
+    server_override_file: dict[str, bool] = field(default_factory=dict)
+    #: Explicit global collection toggles: name -> (on, the file's ``enabled``
+    #: when it was made). Kept on reload / handover while the file agrees.
+    collection_overrides: dict[str, tuple[bool, bool]] = field(default_factory=dict)
+    #: The collections' file values the handover's chats and toggles were made
+    #: against (None: no handover), consumed at startup.
+    handover_collections_file: dict[str, bool] | None = None
     #: wall-clock start, for the /status page's uptime.
     started_at: float = field(default_factory=time.time)
     # What the last boot's handover restored (or why it was refused) — the LLM's
@@ -670,6 +680,9 @@ def reset() -> None:
     r.sessions.sid_forced.clear()
     r.sessions.chat_seen.clear()
     r.server_overrides.clear()
+    r.server_override_file.clear()
+    r.collection_overrides.clear()
+    r.handover_collections_file = None
     r.tools.cache = None
     r.tools.cache_time = 0.0
     r.tools.server_tools.clear()

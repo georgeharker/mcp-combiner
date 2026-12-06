@@ -317,8 +317,11 @@ def register_meta_tools(
         """
         if server_name not in config.servers:
             return f"Error: Server '{server_name}' not found"
-        # An explicit global toggle: wins over the server's collections.
-        RUNTIME.server_overrides[server_name] = True
+        # An explicit global toggle: wins over the server's collections, and
+        # outlives a reload / restart while the file's setting is unchanged.
+        from mcp_combiner import toggles
+
+        toggles.record_server(config, server_name, True)
         return await _start_server(server_name)
 
     async def _start_server(server_name: str) -> str:
@@ -388,7 +391,9 @@ def register_meta_tools(
         if server_name not in config.servers:
             return f"Error: Server '{server_name}' not found"
         # An explicit global toggle: no chat's collections bring it back.
-        RUNTIME.server_overrides[server_name] = False
+        from mcp_combiner import toggles
+
+        toggles.record_server(config, server_name, False)
         return await _stop_server(server_name)
 
     async def _stop_server(server_name: str) -> str:
@@ -657,18 +662,19 @@ def register_meta_tools(
         """Turn collection *name* on or off for the whole combiner, then start
         or stop servers to match (chatcollections.reconcile: on-wins across
         collections, and chats that turned it on keep theirs). Resets its
-        servers' explicit global toggles. Memory-only, like enable_server: a
-        restart or reload reapplies the config file."""
-        from mcp_combiner import chatcollections
+        servers' explicit global toggles. Kept across a reload or a restart
+        unless the file changes this collection's ``enabled`` (toggles)."""
+        from mcp_combiner import chatcollections, toggles
 
         collection = config.collections.get(name)
         if collection is None:
             known = ", ".join(sorted(config.collections)) or "none"
             return f"Error: collection '{name}' isn't loaded here (loaded: {known})"
+        toggles.record_collection(config, name, on)
         config.collections[name] = collection.model_copy(update={"enabled": on})
         for srv_name, srv in config.servers.items():
             if name in srv.collections:
-                RUNTIME.server_overrides.pop(srv_name, None)
+                toggles.forget_server(srv_name)
         outcome = await chatcollections.reconcile()
         summary = f"Collection '{name}' {'on' if on else 'off'}; {outcome.describe()}."
         logger.info(summary)
@@ -679,9 +685,10 @@ def register_meta_tools(
         """Turn a server collection on for every chat: start its servers.
 
         A collection is a named group of servers from the config's ``collections``.
-        A server runs while ANY of its collections is on. The change lasts until
-        the combiner restarts or reloads its config. To turn one on for the
-        current chat only, use combiner__session_enable_collection.
+        A server runs while ANY of its collections is on. The change outlives a
+        config reload and a restart unless the config file changes this
+        collection's ``enabled``. To turn one on for the current chat only,
+        use combiner__session_enable_collection.
 
         Args:
             collection: the collection's name (see combiner__collections).
@@ -934,12 +941,13 @@ def register_meta_tools(
             logger.exception("reload_config: failed to read %s", config.config_path)
             return f"Error: failed to read config '{config.config_path}': {e}"
 
-        # Explicit global toggles last until a reload (the file reapplies);
-        # what chats turned on for themselves carries over, so a server only
-        # they want is "unchanged" rather than torn down and brought back.
-        from mcp_combiner import chatcollections
+        # Global toggles and chats' own collection choices carry over unless
+        # the file changed that collection's / server's own setting (toggles);
+        # a server only chats want is then "unchanged" rather than torn down
+        # and brought back.
+        from mcp_combiner import chatcollections, toggles
 
-        RUNTIME.server_overrides.clear()
+        toggle_notes = toggles.carry_over(toggles.file_collections(config), new_cfg)
         chatcollections.apply(new_cfg)
 
         old_servers = dict(config.servers)
@@ -983,7 +991,9 @@ def register_meta_tools(
         # Combiner-wide settings read per request: applied in place now.
         # clientProtocol is wired into the protocol setup at startup, so a
         # change there is reported, not half-applied.
-        settings: list[str] = []
+        # A toggle the file now overrides is a change worth reporting; a kept
+        # one is only logged (toggles.carry_over).
+        settings: list[str] = [n for n in toggle_notes if not n.startswith("kept ")]
         if new_cfg.sampling != config.sampling:
             config.sampling = new_cfg.sampling
             settings.append(f"sampling={new_cfg.sampling.to_dict()}")
