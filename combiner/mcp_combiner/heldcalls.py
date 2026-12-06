@@ -86,15 +86,22 @@ class HeldCall:
     asks: asyncio.Queue[_Ask] = field(default_factory=asyncio.Queue)
     pending: dict[str, _Ask] = field(default_factory=dict)
     expiry: asyncio.TimerHandle | None = None
+    #: The tag of the client call this is held for (inflight.Call.tag): unique
+    #: per call, unlike (token, request id), which a reconnected client or two
+    #: tokenless chats can repeat.
+    call_tag: str | None = None
 
 
 _by_id: dict[str, HeldCall] = {}
 _by_origin: dict[tuple[str | None, str], HeldCall] = {}
+_by_call: dict[str, HeldCall] = {}
 
 
 def _register(held: HeldCall) -> None:
     _by_id[held.id] = held
     _by_origin[(held.token, held.origin_request_id)] = held
+    if held.call_tag is not None:
+        _by_call[held.call_tag] = held
     held.expiry = asyncio.get_running_loop().call_later(HOLD_TIMEOUT_S, _expire, held.id)
 
 
@@ -102,6 +109,8 @@ def _forget(held: HeldCall) -> None:
     _by_id.pop(held.id, None)
     if _by_origin.get((held.token, held.origin_request_id)) is held:
         del _by_origin[(held.token, held.origin_request_id)]
+    if held.call_tag is not None and _by_call.get(held.call_tag) is held:
+        del _by_call[held.call_tag]
     if held.expiry is not None:
         held.expiry.cancel()
     for ask in held.pending.values():
@@ -140,7 +149,15 @@ async def start(
 ) -> Any:
     """Run an upstream request for a 2026-era client, holding it if it asks.
     *wrap* puts a question in the request's own fastmcp result type."""
-    held = HeldCall(token=token, origin_request_id=request_id, wrap=wrap)
+    from mcp_combiner import inflight
+
+    active = inflight.active()
+    held = HeldCall(
+        token=token,
+        origin_request_id=request_id,
+        wrap=wrap,
+        call_tag=active.tag if active is not None else None,
+    )
     _register(held)
 
     async def _run() -> Any:
@@ -223,9 +240,17 @@ async def _park(held: HeldCall, kind: str, request: InputRequest) -> InputRespon
         return None
 
 
-def held_for(token: str | None, request_id: object) -> HeldCall | None:
-    """The held call for a 2026 client's request, by chat token and request id."""
-    return _by_origin.get((token or None, str(request_id)))
+def held_for(token: str | None, request_id: object, call_tag: str | None = None) -> HeldCall | None:
+    """The held call for a 2026 client's request: by the call's own tag when
+    given (unique), else by chat token and request id. A held call made for a
+    different call never matches, even under the same token and request id
+    (a reconnected client reusing ids, or two tokenless chats)."""
+    if call_tag is not None and call_tag in _by_call:
+        return _by_call[call_tag]
+    held = _by_origin.get((token or None, str(request_id)))
+    if held is not None and call_tag is not None and held.call_tag not in (None, call_tag):
+        return None
+    return held
 
 
 async def park(held: HeldCall, kind: str, request: InputRequest) -> InputResponse | None:

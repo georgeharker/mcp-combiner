@@ -70,7 +70,7 @@ async def _ask(
     # the client hears of it.
     request = sampling_policy.gate(request, call.token)
     if call.era_2026:
-        held = heldcalls.held_for(call.token, call.request_id)
+        held = heldcalls.held_for(call.token, call.request_id, call.tag)
         if held is None:
             return None
         return await heldcalls.park(held, kind, request)
