@@ -77,6 +77,8 @@ class _User:
         self.forms: list[str] = []
         self.urls: list[str] = []
         self.samples = 0
+        #: The includeContext each sampling request arrived with, in order.
+        self.contexts: list[str | None] = []
         self.roots = ROOTS
         #: The upstream each sampling request / form ask named (_meta), in order.
         self.servers: list[str | None] = []
@@ -96,6 +98,7 @@ class _User:
 
     async def sample(self, messages: Any, params: Any, context: object) -> str:
         self.samples += 1
+        self.contexts.append(getattr(params, "include_context", None))
         self.servers.append(self._server_of(params))
         return "hi there"
 
@@ -398,6 +401,35 @@ class TestSamplingPolicy:
     """The combiner's sampling policy (design 01M94FE369TJT705K0TFEJJHRE): a
     "no" is refused at the combiner before the client is asked, in both
     directions; a chat's project can narrow it for that chat only."""
+
+    @pytest.mark.parametrize(
+        ("upstream_2026", "tool"),
+        [(False, "mockup_mock__sample"), (True, "mockup_mock__ask_sample_guard")],
+    )
+    @pytest.mark.parametrize(("context", "seen"), [(False, "none"), (True, "thisServer")])
+    async def test_include_context_reaches_the_client_only_when_allowed(
+        self,
+        procs: ProcFactory,
+        tmp_path: Path,
+        upstream_2026: bool,
+        tool: str,
+        context: bool,
+        seen: str,
+    ) -> None:
+        combiner = await _combiner(
+            procs,
+            tmp_path,
+            upstream_2026=upstream_2026,
+            offer_downstream=False,
+            sampling={"mode": "yes", "context": context},
+        )
+        user = _User()
+        async with user.client(f"{combiner.mcp_url}/chat-sp-ctx", handshake=True) as c:
+            text = content_text(
+                await c.call_tool(tool, {"include_context": "thisServer", "prompt": "hello?"})
+            )
+        assert text == "sample: hi there"
+        assert user.contexts == [seen]
 
     async def test_root_no_refuses_a_2026_upstreams_ask(
         self, procs: ProcFactory, tmp_path: Path

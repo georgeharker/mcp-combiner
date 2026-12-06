@@ -4,6 +4,14 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [Unreleased]
+
+### Added
+
+- Mock server: `mock__sample` (and the 2026 `mock__ask_sample_guard`) take
+  `prompt`, `include_context`, `system_prompt` and `max_tokens`, so the
+  sampling policy's `context` setting can be tested live.
+
 ## [0.28.1-dev.2] — 2026-12-05
 
 ### Added

@@ -62,7 +62,7 @@ import uuid
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import mcp.types
 from fastmcp import Context, FastMCP
@@ -594,7 +594,13 @@ class MockServer:
             name="mock__ask_sample_guard",
             description="2026 guard: asks the client to sample, echoes the text.",
         )
-        async def mock__ask_sample_guard(ctx: Context) -> Any:
+        async def mock__ask_sample_guard(
+            ctx: Context,
+            prompt: str = "say hi",
+            include_context: Literal["none", "thisServer", "allServers"] | None = None,
+            system_prompt: str | None = None,
+            max_tokens: int = 16,
+        ) -> Any:
             _foreign(ctx, "sample-guard")
             answer = (ctx.input_responses or {}).get("sample")
             if (
@@ -611,10 +617,12 @@ class MockServer:
                             messages=[
                                 types.SamplingMessage(
                                     role="user",
-                                    content=types.TextContent(type="text", text="say hi"),
+                                    content=types.TextContent(type="text", text=prompt),
                                 )
                             ],
-                            max_tokens=16,
+                            max_tokens=max_tokens,
+                            system_prompt=system_prompt,
+                            include_context=include_context,
                         )
                     )
                 },
@@ -759,15 +767,30 @@ class MockServer:
                 await asyncio.sleep(0.02)
             return f"progress: {steps} steps"
 
-        @mcp_srv.tool(name="mock__sample", description="Handshake: asks the client to sample.")
-        async def mock__sample(ctx: Context) -> str:
+        @mcp_srv.tool(
+            name="mock__sample",
+            description=(
+                "Handshake: asks the client to sample. include_context asks for the "
+                "client's conversation (none / thisServer / allServers), which the "
+                "combiner forwards only when its sampling policy allows context."
+            ),
+        )
+        async def mock__sample(
+            ctx: Context,
+            prompt: str = "say hi",
+            include_context: Literal["none", "thisServer", "allServers"] | None = None,
+            system_prompt: str | None = None,
+            max_tokens: int = 16,
+        ) -> str:
             result = await ctx.session.create_message(
                 messages=[
                     types.SamplingMessage(
-                        role="user", content=types.TextContent(type="text", text="say hi")
+                        role="user", content=types.TextContent(type="text", text=prompt)
                     )
                 ],
-                max_tokens=16,
+                max_tokens=max_tokens,
+                system_prompt=system_prompt,
+                include_context=include_context,
                 related_request_id=ctx.request_id,
             )
             content = result.content
