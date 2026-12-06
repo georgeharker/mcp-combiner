@@ -427,14 +427,29 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                         stillCurrent,
                     )
                 }
-                void applyProjectFiles(DEFAULT_PROJECT_FILES)
-                    .then(async () => {
-                        const names = await conn.projectFiles()
-                        if (names.join("\0") !== DEFAULT_PROJECT_FILES.join("\0")) await applyProjectFiles(names)
-                    })
-                    .catch((e) =>
-                        clientLog("warn", `project settings apply failed: ${e instanceof Error ? e.message : String(e)}`),
-                    )
+                if (sessionCfg.urlToken) {
+                    // The URL carries the chat token (a host-owned chat, or one set
+                    // explicitly): its owner applies the project. Only follow the
+                    // policy the combiner applies to that chat.
+                    projectFilter = undefined
+                    void conn
+                        .followSamplingPolicy(settings.samplingModel, stillCurrent)
+                        .catch((e) =>
+                            clientLog("warn", `sampling policy lookup failed: ${e instanceof Error ? e.message : String(e)}`),
+                        )
+                } else {
+                    void applyProjectFiles(DEFAULT_PROJECT_FILES)
+                        .then(async () => {
+                            const names = await conn.projectFiles()
+                            if (names.join("\0") !== DEFAULT_PROJECT_FILES.join("\0")) await applyProjectFiles(names)
+                        })
+                        .catch((e) =>
+                            clientLog(
+                                "warn",
+                                `project settings apply failed: ${e instanceof Error ? e.message : String(e)}`,
+                            ),
+                        )
+                }
                 for (const conflict of sessionCfg.conflicts) clientLog("warn", `mcp.json ladder: ${conflict}`)
                 if (sessionCfg.otherServers.length && !adapterPackageInstalled()) {
                     clientLog(

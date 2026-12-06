@@ -143,6 +143,37 @@ describe("applyProject", () => {
         await conn.reset("test end")
     })
 
+    it("a chat whose token the URL carries follows the combiner's policy for it, posting nothing", async () => {
+        const calls: { url: string; method: string }[] = []
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string, init?: { method?: string }) => {
+                calls.push({ url, method: init?.method ?? "GET" })
+                return new Response(JSON.stringify({ sampling: { mode: "no", context: false } }), { status: 200 })
+            }),
+        )
+        const conn = new NativeCombinerConnection(
+            { baseUrl: "http://127.0.0.1:9741/mcp", urlToken: "host-chat" },
+            () => undefined,
+            { transportFactory: () => new SamplingCombiner().attach() },
+        )
+        conn.setSamplingPolicy({ mode: "yes", context: false })
+        await conn.followSamplingPolicy()
+        expect(calls).toEqual([{ url: "http://127.0.0.1:9741/sessions/token/host-chat/filter", method: "GET" }])
+        vi.unstubAllGlobals()
+        conn.bindUi({ hasUI: false })
+        conn.bindSampling({
+            model: () => ({ provider: "anthropic", id: "claude-x" }),
+            complete: async () => ({ content: [{ type: "text", text: "hi!" }], stopReason: "stop" }),
+            transcript: () => undefined,
+            log: () => undefined,
+        })
+        conn.setToken("own-token")
+        const answer = await sampled(conn)
+        expect(JSON.stringify(answer)).toContain("turned off") // the host chat's "no"
+        await conn.reset("test end")
+    })
+
     it("no project sampling clears it (null), keeping the root", async () => {
         const sent: Record<string, unknown>[] = []
         vi.stubGlobal(

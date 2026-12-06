@@ -191,7 +191,14 @@ _sync_skills_bg() { # _sync_skills_bg <base-url> <combiner command...>
 # own (`mcp-combiner project apply`; design 01M94FE369TJT705K0TFEJJHRE). Detached
 # like the skills sync; output goes to the log, never to stdout.
 _apply_project_bg() { # _apply_project_bg <base-url> <combiner command...>
-  [[ -n "$_session_id" ]] || return 0
+  # The chat's token exactly as token-helper.sh presents it: the explicit
+  # MCP_COMBINER_CC_TOKEN override, else "cc-<session id>".
+  local chat_token="${MCP_COMBINER_CC_TOKEN:-}"
+  chat_token="${chat_token//[^a-zA-Z0-9._-]/}"
+  if [[ -z "$chat_token" && -n "$_session_id" ]]; then
+    chat_token="cc-$_session_id"
+  fi
+  [[ -n "$chat_token" ]] || return 0
   local base="$1"
   shift
   [[ $# -gt 0 ]] || return 0
@@ -205,7 +212,7 @@ _apply_project_bg() { # _apply_project_bg <base-url> <combiner command...>
     # Older combiners have no `project` verb: skip quietly.
     "$@" project --help >/dev/null 2>&1 || exit 0
     echo "--- $(date -u +%Y-%m-%dT%H:%M:%SZ) project apply ($_session_cwd)"
-    "$@" project apply --url "$base" --token "$_session_id" --dir "$_session_cwd" --client claude-code
+    "$@" project apply --url "$base" --token "$chat_token" --dir "$_session_cwd" --client claude-code
   ) >>"$plog" 2>&1 </dev/null &
   disown 2>/dev/null || true
 }

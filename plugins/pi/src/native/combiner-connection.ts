@@ -1128,6 +1128,23 @@ export class NativeCombinerConnection implements CombinerConnection {
         }
     }
 
+    /** Follow the sampling policy the combiner applies to this connection's chat
+     *  without applying a project (a chat whose token the URL carries belongs to
+     *  whoever minted it; its owner applies the project). */
+    async followSamplingPolicy(samplingModel?: string, stillCurrent: () => boolean = () => true): Promise<void> {
+        const token = this.effectiveToken()
+        if (!token) return
+        const res = await fetch(`${this.controlOrigin()}/sessions/token/${encodeURIComponent(token)}/filter`, {
+            headers: this.controlHeaders(),
+        })
+        if (!res.ok) throw new Error(`sampling policy lookup failed: ${res.status}`)
+        const doc = (await res.json().catch(() => ({}))) as { sampling?: { mode?: unknown; context?: unknown } }
+        const mode = doc.sampling?.mode
+        if ((mode === "yes" || mode === "ask" || mode === "no") && stillCurrent()) {
+            this.setSamplingPolicy({ mode, context: doc.sampling?.context === true }, samplingModel)
+        }
+    }
+
     async applyFilter(filter: ServerFilter): Promise<void> {
         const token = this.effectiveToken()
         if (!token) throw new Error("no grouping token set (session not started)")
