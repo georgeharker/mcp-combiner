@@ -6,6 +6,35 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [Unreleased]
+
+### Added
+
+- **Sampling**: the extension answers servers' `sampling/createMessage` with Pi's
+  model registry (your providers and credentials), on both protocol revisions,
+  including tool-enabled sampling. Whether and how is the combiner's policy for
+  the chat: `yes` answers without a dialog, `ask` confirms the request and then
+  the reply, `no` refuses; with context allowed, the recent conversation (text
+  only) is added. The dialog names the asking server (handshake) or the tool call
+  it arrived in (2026-07-28). `samplingModel` (or `PI_MCP_COMBINER_SAMPLING_MODEL`)
+  picks the model; default the session's.
+- **Roots**: the session's folder is offered as the chat's root, so servers that
+  scope to a project from roots (cribsheet) needn't ask.
+- **Project files**: `.mcp-combiner.json` (or the combiner's `projectFiles`)
+  walked up from the session folder and merged, applied to the chat on the
+  combiner (servers + sampling). See the README.
+
+### Changed
+
+- The `mcp.json` ladder now carries only how to reach the combiner (`url`,
+  `bearerTokenEnv`, `protocol`): later layers inherit what they don't set, and a
+  later layer naming a different combiner is ignored with a warning. The private
+  `combiner` block is no longer read: per-project servers move to project files,
+  and `directTools` to the Pi settings file, which now holds only Pi plugin
+  settings.
+- A server filter with both an allow list and disables shows (and sends) the
+  allowed servers minus the disabled ones; it used to drop the disables.
+
 ## [0.28.1-dev.1] - 2026-12-05
 
 No extension changes; released in lockstep with the combiner. Its fixes

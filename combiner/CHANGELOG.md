@@ -4,6 +4,39 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [Unreleased]
+
+### Added
+
+- **Sampling policy** (top-level `"sampling"` in `servers.json`): whether upstreams
+  may ask a chat's client to run its model, `"yes"` / `"ask"` (default) / `"no"`,
+  and whether `includeContext` may reach the client (`"context"`, default false).
+  A `"no"` is refused at the combiner before the client is asked, in both protocol
+  directions; context is cut to `"none"` unless allowed.
+- **Project files**: clients walk up from a chat's folder for `.mcp-combiner.json`
+  (or the names `"projectFiles"` lists), merge them outermost first, and apply the
+  result to that chat: servers off (`servers.<name>.disabled`, adding up across
+  files), an allow list (`onlyServers`, replacing an inherited one), and the
+  project's sampling setting, which can only narrow the combiner's. Per-client
+  overrides under `"clients"`. Applied by the Pi extension and the Neovim plugin
+  in-process, and by the Claude Code hook and the OpenCode plugin through the new
+  `mcp-combiner project show|apply`. Schema:
+  `docs/schemas/mcp-combiner.project.schema.json`.
+- `GET /sessions/project-config` publishes the project file names and the root
+  sampling policy; the per-chat filter call takes and returns `"sampling"`.
+- Questions and sampling requests forwarded live to a handshake client carry
+  `_meta` `com.georgeharker.mcp-combiner/server`, naming the upstream that asked.
+
+### Changed
+
+- **`.mcp-companion.json` is retired** in favour of `.mcp-combiner.json`. It is
+  still read (old keys `allowed_servers` / `disabled_servers` / `adapters`), with
+  a notice per file; rename it and convert the keys (`onlyServers`,
+  `servers.<name>.disabled`, `clients`).
+- Neovim: project files now layer (every file up the tree, not just the nearest),
+  and saving or the `:MCPStatus` `p` toggle edits the nearest file only, keeping its
+  other keys.
+
 ## [0.28.1-dev.1] — 2026-12-05
 
 ### Fixed

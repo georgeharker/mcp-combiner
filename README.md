@@ -113,6 +113,8 @@ mcp-combiner session disable <server> --token <uuid>     # a server off for one 
 mcp-combiner session allow --servers a,b --token <uuid>  # allow-list for one chat
 mcp-combiner session enable-collection <name> --token <uuid>  # a collection on for one chat
 mcp-combiner session reset-collection <name> --token <uuid>   # back to the combiner's setting
+mcp-combiner project show [--dir <folder>]               # what the project files add up to
+mcp-combiner project apply --token <uuid> --dir <folder> # apply them to one chat
 ```
 
 #### Process lifecycle: `start` / `stop` / `restart`
@@ -443,6 +445,52 @@ requests to handshake upstreams that ask mid-request held open for up to
 answer. Not bridged: a server-initiated request a handshake upstream sends
 outside any request (e.g. a `roots/list` after a roots change) has no 2026
 request to ride on.
+
+### Sampling and project files
+
+**Sampling** is an upstream asking a chat's *client* to run its model
+(`sampling/createMessage`). Top-level `"sampling"` in `servers.json` decides whether
+that may happen:
+
+```jsonc
+{
+  "sampling": "ask",              // or {"mode": "ask", "context": false}
+  "projectFiles": [".mcp-combiner.json"],
+  "mcpServers": { ... }
+}
+```
+
+| `mode` | |
+| ------ | - |
+| `"yes"` | forwarded; the client answers without asking (if it supports sampling) |
+| `"ask"` (default) | forwarded; the client asks the user |
+| `"no"` | refused here, before the client hears of it |
+
+`context` (default `false`): whether a request's `includeContext` (the client's
+conversation) may reach the client; otherwise it is forwarded as `"none"`.
+
+**Project files** narrow the combiner's settings for chats in a project. Clients walk
+up from a chat's folder for the files `"projectFiles"` names (default
+`.mcp-combiner.json`), merge them outermost first, and apply the result to that chat
+(the per-chat filter call), so one file serves every client: the Pi extension and the
+Neovim plugin in-process, the Claude Code hook and the OpenCode plugin through
+`mcp-combiner project apply`. A project file is shaped like `servers.json`:
+
+```jsonc
+{
+  "servers": { "jina": { "disabled": true } },   // disables add up across files
+  "onlyServers": ["github", "cribsheet"],         // allow list: replaces an inherited one
+  "sampling": "no",                               // narrows the root policy
+  "clients": { "claude-code": { "sampling": "ask" } }  // per-client overrides
+}
+```
+
+A project can only **narrow**: sampling goes `yes` → `ask` → `no` and context only
+on → off, and the combiner applies the narrower of the project's setting and its
+own, for that chat only. Full server definitions in a project file (extra upstreams
+for a project) aren't supported yet and are reported. Schema:
+[`docs/schemas/mcp-combiner.project.schema.json`](docs/schemas/mcp-combiner.project.schema.json).
+`.mcp-companion.json` (the Neovim plugin's old name) is still read, with a notice.
 
 ### isolate — per-chat sessions
 
