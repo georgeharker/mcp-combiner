@@ -4,7 +4,27 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
-## [Unreleased]
+## [0.28.1] — 2026-12-06
+
+The stable release of the 0.28.1-dev series; each dev entry below has the
+detail. Upgrading from 0.28.0, the changes to know:
+
+- **Sampling policy**: top-level `"sampling"` in `servers.json` (`"yes"` /
+  `"ask"` (default) / `"no"`, plus `"context"`, default off) decides whether
+  upstreams may ask a chat's client to run its model. A `"no"` is refused at the
+  combiner; context is cut to `"none"` unless allowed.
+- **Project files** (`.mcp-combiner.json`, walked up from the chat's folder)
+  narrow servers and sampling per chat, applied by every client: Pi and Neovim
+  in-process, Claude Code and OpenCode through `mcp-combiner project apply`.
+  `.mcp-companion.json` is retired but still read.
+- **Global collection and server switches, and chats' collection choices,
+  survive a reload and a restart** unless the file changes that collection or
+  server.
+- **2026-07-28 fixes**: questions during held calls are matched to their own
+  call; a cancel cancels the held upstream call; `"clientProtocol":
+  "stateless"` no longer locks out the widget host and the control CLI; a
+  shared handshake upstream that can't be routed says to set `"isolate": true`.
+- `/status` refreshes in place instead of reloading every 20 s.
 
 ### Fixed
 

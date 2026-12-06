@@ -6,6 +6,24 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.28.1] - 2026-12-06
+
+The stable release of the 0.28.1-dev series; each dev entry below has the
+detail. Upgrading from 0.28.0:
+
+- **Sampling**: the extension answers servers' sampling requests with your Pi
+  model, on both protocol revisions, under the combiner's policy (`yes` without
+  a dialog, `ask` confirming the request and the reply, `no` refused). The
+  dialog says whether your conversation is included, and each exchange is
+  recorded in the session (`mcp-combiner:sampling`). `samplingModel` picks the
+  model.
+- **Project files** (`.mcp-combiner.json`) are read from the session folder and
+  applied to the chat; the `mcp.json` ladder now only says how to reach the
+  combiner.
+- **Roots**: the session folder is offered as the chat's root.
+- `"protocol": "stateful"` really is handshake-only; `"auto"` re-probes on every
+  connection.
+
 ## [0.28.1-dev.6] - 2026-12-06
 
 ### Added
