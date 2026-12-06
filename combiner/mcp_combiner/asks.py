@@ -157,12 +157,20 @@ def tag_server(request: mt.InputRequest, server: str) -> mt.InputRequest:
 
 
 def wrap_upstream(result: R, server: str) -> R:
-    """Namespace an upstream ask's ``requestState`` for a 2026 client."""
+    """Namespace an upstream ask's ``requestState`` for a 2026 client, its
+    sampling asks under the chat's sampling policy."""
+    from mcp_combiner import sampling_policy
+
     ask = input_required_of(result)
     if ask is None:
         return result
+    token = sampling_policy.chat_token_of_request()
     wrapped = mt.InputRequiredResult(
-        input_requests=ask.input_requests, request_state=wrap_state(server, ask.request_state)
+        input_requests={
+            key: sampling_policy.gate(request, token)
+            for key, request in (ask.input_requests or {}).items()
+        },
+        request_state=wrap_state(server, ask.request_state),
     )
     return rewrap(result, wrapped)  # type: ignore[no-any-return]
 
@@ -213,6 +221,13 @@ def _dump(response: mt.InputResponse) -> dict[str, Any]:
 
 
 # ── a handshake client: ask live ──────────────────────────────────
+
+
+def _gate_sampling(request: mt.InputRequest) -> mt.InputRequest:
+    """The chat's sampling policy on a live ask (sampling_policy.gate)."""
+    from mcp_combiner import sampling_policy
+
+    return sampling_policy.gate(request, sampling_policy.chat_token_of_request())
 
 
 def _unsupported(what: str) -> ToolError:
@@ -360,6 +375,7 @@ async def drive_upstream_asks(
                     if url and eid is None:
                         eid = uuid.uuid4().hex
                     shown = tag_server(request, server) if server else request
+                    shown = _gate_sampling(shown)
                     response = await ask_live(fctx, shown, elicitation_id=eid)
                     if url and eid and isinstance(response, mt.ElicitResult):
                         if response.action == "accept":
@@ -488,6 +504,7 @@ async def front_ask(request: mt.InputRequest) -> mt.InputResponse:
 
     call = inflight.active()
     shown = tag_server(request, call.server) if call is not None else request
+    shown = _gate_sampling(shown)
     response = await ask_live(fctx, shown, elicitation_id=eid)
     if url is not None and eid is not None and isinstance(response, mt.ElicitResult):
         if response.action == "accept" and isinstance(request, mt.ElicitRequest):

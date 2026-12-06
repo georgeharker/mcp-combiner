@@ -28,7 +28,14 @@ from starlette.responses import (
     Response,
 )
 
-from mcp_combiner import authpages, authprompt, chatcollections, webauth, webgate
+from mcp_combiner import (
+    authpages,
+    authprompt,
+    chatcollections,
+    sampling_policy,
+    webauth,
+    webgate,
+)
 from mcp_combiner.config import CombinerConfig, HealthResponse, ServerStatusInfo
 from mcp_combiner.connections import ConnectionManager
 from mcp_combiner.runtime import RUNTIME, connection_session_id
@@ -545,6 +552,7 @@ def register_routes(
                     "connected": session_id is not None,
                     "disabled_servers": RUNTIME.sessions.token_snapshot(token),
                     "hidden_tools": sorted(RUNTIME.sessions.token_hidden_tools.get(token, set())),
+                    "sampling": sampling_policy.effective(token).to_dict(),
                     **_collection_state(token),
                 }
             )
@@ -553,6 +561,7 @@ def register_routes(
             previously = RUNTIME.sessions.token_snapshot(token)
             RUNTIME.sessions.set_pending(token, None)
             RUNTIME.sessions.set_hidden(RUNTIME.sessions.token_hidden_tools, token, set())
+            RUNTIME.sessions.token_sampling.pop(token, None)
             if RUNTIME.sessions.forget_chat_collections((True, token)):
                 await chatcollections.reconcile()
             await _notify_token_sessions()
@@ -613,6 +622,18 @@ def register_routes(
         problem = _apply_collection_body(token, body, enable_server)
         if problem is not None:
             return JSONResponse({"error": problem}, status_code=400)
+        # The chat's project sampling setting (its client walked the project
+        # files): stored as sent, applied as the narrower of it and the root.
+        if "sampling" in body:
+            if body["sampling"] is None:
+                RUNTIME.sessions.token_sampling.pop(token, None)
+            else:
+                try:
+                    RUNTIME.sessions.token_sampling[token] = sampling_policy.parse_sampling(
+                        body["sampling"]
+                    )
+                except ValueError as e:
+                    return JSONResponse({"error": str(e)}, status_code=400)
         await chatcollections.reconcile()
         await _notify_token_sessions()
         logger.info(
@@ -628,7 +649,20 @@ def register_routes(
                 "connected": session_id is not None,
                 "disabled_servers": RUNTIME.sessions.token_snapshot(token),
                 "hidden_tools": sorted(RUNTIME.sessions.token_hidden_tools.get(token, set())),
+                "sampling": sampling_policy.effective(token).to_dict(),
                 **_collection_state(token),
+            }
+        )
+
+    @combiner.custom_route("/sessions/project-config", methods=["GET"])
+    async def project_config(request: Request) -> JSONResponse:
+        """What a client needs to apply a chat's project settings: the file
+        names to look for walking up from the chat's folder, and the root
+        sampling policy a project can only narrow (design 01M94FE369TJT705K0TFEJJHRE)."""
+        return JSONResponse(
+            {
+                "projectFiles": list(config.project_files),
+                "sampling": config.sampling.to_dict(),
             }
         )
 

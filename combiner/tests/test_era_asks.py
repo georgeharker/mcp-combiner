@@ -49,10 +49,15 @@ async def _combiner(
     upstream_2026: bool,
     offer_downstream: bool,
     env: dict[str, str] | None = None,
+    sampling: Any = None,
 ) -> CombinerHandle:
     mock = await procs.start_http_mock("mockup", offer_2026=upstream_2026, era_asks=True)
     entry: dict[str, Any] = {**http_mock_entry(mock.port), "isolate": True}
     config = write_servers_config(tmp_path / "servers.json", {"mockup": entry})
+    if sampling is not None:  # the root sampling policy (top-level "sampling")
+        doc = json.loads(config.read_text())
+        doc["sampling"] = sampling
+        config.write_text(json.dumps(doc))
     combiner = await procs.start_combiner(
         config,
         env={**({CLIENT_PROTOCOL_ENV: "auto"} if offer_downstream else {}), **(env or {})},
@@ -387,3 +392,55 @@ class TestHandshakeBoth:
         async with Client(url, mode=CLIENT_CONNECT_MODE) as c:  # no elicitation handler
             with pytest.raises(ToolError, match=r"https://example\.invalid/step"):
                 await c.call_tool("mockup_mock__url_required", {"times": 1})
+
+
+class TestSamplingPolicy:
+    """The combiner's sampling policy (design 01M94FE369TJT705K0TFEJJHRE): a
+    "no" is refused at the combiner before the client is asked, in both
+    directions; a chat's project can narrow it for that chat only."""
+
+    async def test_root_no_refuses_a_2026_upstreams_ask(
+        self, procs: ProcFactory, tmp_path: Path
+    ) -> None:
+        combiner = await _combiner(
+            procs, tmp_path, upstream_2026=True, offer_downstream=False, sampling="no"
+        )
+        user = _User()
+        async with user.client(f"{combiner.mcp_url}/chat-sp-1", handshake=True) as c:
+            with pytest.raises(ToolError, match="isn't allowed"):
+                await c.call_tool("mockup_mock__ask_sample_guard", {})
+        assert user.samples == 0  # the client was never asked
+
+    async def test_root_no_refuses_a_handshake_upstreams_ask(
+        self, procs: ProcFactory, tmp_path: Path
+    ) -> None:
+        combiner = await _combiner(
+            procs, tmp_path, upstream_2026=False, offer_downstream=True, sampling="no"
+        )
+        user = _User()
+        async with user.client(f"{combiner.mcp_url}/chat-sp-2", handshake=False) as c:
+            with pytest.raises(ToolError):
+                await c.call_tool("mockup_mock__sample", {})
+        assert user.samples == 0
+
+    async def test_a_project_no_narrows_only_its_chat(
+        self, procs: ProcFactory, tmp_path: Path
+    ) -> None:
+        import httpx2
+
+        combiner = await _combiner(
+            procs, tmp_path, upstream_2026=True, offer_downstream=False, sampling="yes"
+        )
+        async with httpx2.AsyncClient(timeout=5.0) as http:
+            r = await http.post(
+                f"{combiner.base_url}/sessions/token/chat-sp-off/filter", json={"sampling": "no"}
+            )
+            assert r.json()["sampling"]["mode"] == "no"
+        off, on = _User(), _User()
+        async with off.client(f"{combiner.mcp_url}/chat-sp-off", handshake=True) as c:
+            with pytest.raises(ToolError, match="isn't allowed"):
+                await c.call_tool("mockup_mock__ask_sample_guard", {})
+        async with on.client(f"{combiner.mcp_url}/chat-sp-on", handshake=True) as c:
+            text = content_text(await c.call_tool("mockup_mock__ask_sample_guard", {}))
+        assert (off.samples, on.samples) == (0, 1)
+        assert text == "sample: hi there"

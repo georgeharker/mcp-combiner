@@ -32,6 +32,8 @@ from typing import TYPE_CHECKING, Any
 
 from mcp.server.connection import Connection
 
+from mcp_combiner.sampling_policy import SamplingPolicy
+
 if TYPE_CHECKING:
     from fastmcp import FastMCP
     from fastmcp.tools import Tool
@@ -109,6 +111,9 @@ class SessionRegistry:
     # tokenless ones — resolved like the server filters (effective_hidden).
     token_hidden_tools: dict[str, set[str]] = field(default_factory=dict)
     hidden_tools: dict[str, set[str]] = field(default_factory=dict)
+    # Per-chat sampling policy sent by the chat's client (its project's
+    # setting; sampling_policy narrows the root with it). Token-keyed.
+    token_sampling: dict[str, SamplingPolicy] = field(default_factory=dict)
     # Per-chat collection state (design 01M84GRGJ6): chat -> {collection: on?};
     # a collection the chat hasn't set follows its global state. And the
     # servers a chat turned on explicitly (a per-chat server toggle wins over
@@ -658,6 +663,7 @@ def reset() -> None:
     r.sessions.pending_token_filters.clear()
     r.sessions.token_hidden_tools.clear()
     r.sessions.hidden_tools.clear()
+    r.sessions.token_sampling.clear()
     r.sessions.token_collections.clear()
     r.sessions.sid_collections.clear()
     r.sessions.token_forced.clear()

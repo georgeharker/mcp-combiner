@@ -16,6 +16,13 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from mcp_combiner.sampling_policy import (
+    DEFAULT_PROJECT_FILES,
+    SamplingPolicy,
+    parse_project_files,
+    parse_sampling,
+)
+
 logger = logging.getLogger("mcp-combiner")
 
 
@@ -1288,6 +1295,13 @@ class CombinerConfig(BaseModel):
     #: ``"2026-07-28"``) only the 2026-07-28 revision (initialize refused).
     #: ``MCP_COMBINER_CLIENT_PROTOCOL`` overrides it.
     client_protocol: ProtocolMode = "auto"
+    #: Top-level ``"sampling"``: whether upstreams may ask a chat's client to
+    #: run its model (``yes`` / ``ask`` / ``no``) and with the conversation
+    #: (``context``). A chat's project can only narrow it (sampling_policy).
+    sampling: SamplingPolicy = Field(default_factory=SamplingPolicy)
+    #: Top-level ``"projectFiles"``: the file names clients look for walking up
+    #: from a chat's folder (default ``.mcp-combiner.json``).
+    project_files: tuple[str, ...] = DEFAULT_PROJECT_FILES
     #: Collections that LOADED on this machine (their ``when`` matched), by name.
     collections: dict[str, CollectionConfig] = Field(default_factory=dict)
     config_path: str = ""
@@ -1405,6 +1419,8 @@ class CombinerConfig(BaseModel):
         web_auth = WebAuthConfig.from_dict(raw_web_auth or {})
 
         client_protocol = parse_protocol_mode(raw.get("clientProtocol", "auto"), "clientProtocol")
+        sampling = parse_sampling(raw.get("sampling"))
+        project_files = parse_project_files(raw.get("projectFiles"))
 
         return cls(
             servers=servers,
@@ -1419,6 +1435,8 @@ class CombinerConfig(BaseModel):
             collections=collections,
             config_path=str(path),
             client_protocol=client_protocol,
+            sampling=sampling,
+            project_files=project_files,
         )
 
     def effective_policy(self, server_name: str) -> ResolvedPolicy:

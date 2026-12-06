@@ -64,6 +64,11 @@ async def _ask(
     if call is None:
         logger.info("'%s' asked for input with no client request in flight; declining", server)
         return None
+    from mcp_combiner import sampling_policy
+
+    # The chat's sampling policy: refused here ("no") or context cut, before
+    # the client hears of it.
+    request = sampling_policy.gate(request, call.token)
     if call.era_2026:
         held = heldcalls.held_for(call.token, call.request_id)
         if held is None:
