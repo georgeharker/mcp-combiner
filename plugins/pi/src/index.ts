@@ -380,6 +380,7 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 })
                 conn.rebind(connInputsFor(sessionCfg))
                 conn.setToken(sessionToken(event, ctx))
+                conn.setRoot(ctx.cwd)
                 // The native per-tool/resource registration runs HERE — post-setToken,
                 // the first moment the grouping token exists (a factory-time run
                 // would fail with "no grouping token set"). Subsequent re-syncs ride

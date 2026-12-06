@@ -25,6 +25,8 @@
 // endgame; this class is what the extension ships until and after that lands.
 
 import { appendFileSync } from "node:fs"
+import { basename } from "node:path"
+import { pathToFileURL } from "node:url"
 import {
     McpClient,
     McpConnectionClosedError,
@@ -239,6 +241,8 @@ export class NativeCombinerConnection implements CombinerConnection {
     private conn: ResolvedConnection
     private readonly log: LogFn
     private elicitUi: ElicitUi = { hasUI: false }
+    /** The session's working folder, offered to servers as the chat's root. */
+    private rootDir: string | undefined
     private token: string | undefined
     private client: McpClient | undefined
     /** Bumped by every reset: in-flight connects check it before publishing a client
@@ -416,6 +420,24 @@ export class NativeCombinerConnection implements CombinerConnection {
         this.elicitUi = ui
     }
 
+    /** Set the session's working folder (called from session_start), offered to
+     *  servers as the chat's root: a server that reads roots (cribsheet picks its
+     *  project from them) then needn't ask. A change is announced to a connected
+     *  handshake combiner; on the stateless revision every ask reads it fresh. */
+    setRoot(dir: string): void {
+        if (dir === this.rootDir) return
+        const changed = this.rootDir !== undefined
+        this.rootDir = dir
+        if (changed && this.client) {
+            void this.client.notify("notifications/roots/list_changed").catch(() => {})
+        }
+    }
+
+    private roots(): { uri: string; name: string }[] {
+        const dir = this.rootDir
+        return dir ? [{ uri: pathToFileURL(dir).href, name: basename(dir) || dir }] : []
+    }
+
     /** Swap connection inputs (base URL / bearer env); drops the client when changed. */
     rebind(conn: ResolvedConnection): boolean {
         if (
@@ -557,7 +579,11 @@ export class NativeCombinerConnection implements CombinerConnection {
                 version: CLIENT_INFO.version,
                 // Advertised elicitation — the combiner's permission gate depends on it,
                 // and our handler below CAN answer (decline when no dialog UI exists).
-                capabilities: { elicitation: {} },
+                // Roots: the session's working folder (setRoot), asked by servers
+                // that scope to a project; listChanged because session_start can
+                // move it.
+                capabilities: { elicitation: {}, roots: { listChanged: true } },
+                roots: () => this.roots(),
                 // Widget holds keep a call in flight up to MCP_COMBINER_UI_HOLD_TIMEOUT
                 // (default 50s combiner-side); 90s headroom so the native call outlives it.
                 requestTimeoutMs: 90_000,
