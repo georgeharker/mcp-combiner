@@ -172,6 +172,56 @@ function syncSkillsInBackground(
     log: LogFn,
 ): void {
     if (env.MCP_COMBINER_SKILLS_SYNC === "0") return
+    runWhenHealthy(combinerUrl, command, env, log, "skills sync", "skills-sync.log", (base) => [
+        "skills",
+        "sync",
+        "--target",
+        "opencode",
+        "--url",
+        base,
+    ])
+}
+
+/** Apply this instance's project files (.mcp-combiner.json & co., walked up from
+ *  *directory*; the combiner names the files) to its chat on the combiner: servers
+ *  off or on, and the project's sampling setting, which can only narrow the
+ *  combiner's own (`<combiner> project apply`; design 01M94FE369TJT705K0TFEJJHRE).
+ *  Detached like the skills sync; logs to project-apply.log. */
+function applyProjectInBackground(
+    combinerUrl: string,
+    token: string,
+    directory: string,
+    command: Command | undefined,
+    env: NodeJS.ProcessEnv,
+    log: LogFn,
+): void {
+    runWhenHealthy(combinerUrl, command, env, log, "project apply", "project-apply.log", (base) => [
+        "project",
+        "apply",
+        "--url",
+        base,
+        "--token",
+        token,
+        "--dir",
+        directory,
+        "--client",
+        "opencode",
+    ])
+}
+
+/** Wait (detached, up to a minute) for the combiner's /health, then run
+ *  `<combiner> <args>` with output appended to $XDG_STATE_HOME/mcp-combiner/<logName>.
+ *  Best-effort: never blocks startup. With no resolved command (host-owned
+ *  combiner), the launcher: the same rule as launching, decided when it runs. */
+function runWhenHealthy(
+    combinerUrl: string,
+    command: Command | undefined,
+    env: NodeJS.ProcessEnv,
+    log: LogFn,
+    what: string,
+    logName: string,
+    argsFor: (base: string) => string[],
+): void {
     let base: string
     try {
         const u = new URL(combinerUrl)
@@ -179,8 +229,6 @@ function syncSkillsInBackground(
     } catch {
         return
     }
-    // With no resolved command (host-owned combiner), the launcher: the same rule as
-    // launching, decided when the sync runs, never probed here.
     const cmd = command ?? launcherCommand(pathMinVersion().join("."), PLUGIN_VERSION)
     const logDir = join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "mcp-combiner")
     void (async () => {
@@ -195,16 +243,16 @@ function syncSkillsInBackground(
         }
         try {
             mkdirSync(logDir, { recursive: true })
-            const out = openSync(join(logDir, "skills-sync.log"), "a")
-            const child = spawn(cmd.cmd, [...cmd.args, "skills", "sync", "--target", "opencode", "--url", base], {
+            const out = openSync(join(logDir, logName), "a")
+            const child = spawn(cmd.cmd, [...cmd.args, ...argsFor(base)], {
                 detached: true,
                 stdio: ["ignore", out, out],
                 env,
             })
-            child.on("error", (e) => log("warn", `skills sync could not start: ${e.message}`))
+            child.on("error", (e) => log("warn", `${what} could not start: ${e.message}`))
             child.unref()
         } catch (e) {
-            log("warn", `skills sync could not start: ${e instanceof Error ? e.message : String(e)}`)
+            log("warn", `${what} could not start: ${e instanceof Error ? e.message : String(e)}`)
         }
     })()
 }
@@ -501,7 +549,7 @@ function scheduleMcpHealthCheck(
 
 // ── plugin ─────────────────────────────────────────────────────────
 
-const McpCombinerPlugin: Plugin = async ({ client }, options) => {
+const McpCombinerPlugin: Plugin = async ({ client, directory }, options) => {
     const opts = (options ?? {}) as Options
     const notify = opts.notify !== false
 
@@ -730,6 +778,11 @@ const McpCombinerPlugin: Plugin = async ({ client }, options) => {
     scheduleProcessHealthCheck(binary, name, env, log, toast, 2500)
     scheduleMcpHealthCheck(client, mcpName, log, toast, 5000)
     if (opts.skills !== false) syncSkillsInBackground(url, combiner, env, log)
+    // Only for our own chat token (the default URL): a host-owned or explicit URL
+    // carries someone else's token, and its owner applies the project.
+    if (url.endsWith(`/mcp/${instanceToken}`) && directory) {
+        applyProjectInBackground(url, instanceToken, directory, combiner, env, log)
+    }
     return hooks
 }
 

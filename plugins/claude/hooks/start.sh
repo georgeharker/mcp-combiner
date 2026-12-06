@@ -129,6 +129,12 @@ if [[ -n "$_hook_input" ]]; then
 fi
 # Defense in depth: the value lands in an HTTP header — keep it to token-safe chars.
 _session_id="${_session_id//[^a-zA-Z0-9._-]/}"
+# The chat's folder, for its project files (.mcp-combiner.json & co.).
+_session_cwd=""
+if [[ -n "$_hook_input" ]] && command -v jq >/dev/null 2>&1; then
+  _session_cwd="$(printf '%s' "$_hook_input" | jq -r '.cwd // empty' 2>/dev/null)"
+fi
+_session_cwd="${_session_cwd:-${CLAUDE_PROJECT_DIR:-$PWD}}"
 if _claude_pid="$(find_claude_pid)"; then
   _token_dir="${XDG_STATE_HOME:-$HOME/.local/state}/mcp-companion"
   if mkdir -p "$_token_dir" 2>/dev/null; then
@@ -175,6 +181,32 @@ _sync_skills_bg() { # _sync_skills_bg <base-url> <combiner command...>
     echo "--- $(date -u +%Y-%m-%dT%H:%M:%SZ) skills sync ($base)"
     "$@" skills sync --target claude --url "$base"
   ) >>"$slog" 2>&1 </dev/null &
+  disown 2>/dev/null || true
+}
+
+# --- Project files ---------------------------------------------------------------
+# Apply the chat's project files (.mcp-combiner.json & co., walked up from its
+# folder; the combiner names the files) to this chat on the combiner: servers off
+# or on, and the project's sampling setting, which can only narrow the combiner's
+# own (`mcp-combiner project apply`; design 01M94FE369TJT705K0TFEJJHRE). Detached
+# like the skills sync; output goes to the log, never to stdout.
+_apply_project_bg() { # _apply_project_bg <base-url> <combiner command...>
+  [[ -n "$_session_id" ]] || return 0
+  local base="$1"
+  shift
+  [[ $# -gt 0 ]] || return 0
+  local plog="${XDG_STATE_HOME:-$HOME/.local/state}/mcp-combiner/project-apply.log"
+  mkdir -p "$(dirname "$plog")" 2>/dev/null
+  (
+    for _ in $(seq 1 60); do
+      curl -fsS -m 2 "$base/health" >/dev/null 2>&1 && break
+      sleep 1
+    done
+    # Older combiners have no `project` verb: skip quietly.
+    "$@" project --help >/dev/null 2>&1 || exit 0
+    echo "--- $(date -u +%Y-%m-%dT%H:%M:%SZ) project apply ($_session_cwd)"
+    "$@" project apply --url "$base" --token "$_session_id" --dir "$_session_cwd" --client claude-code
+  ) >>"$plog" 2>&1 </dev/null &
   disown 2>/dev/null || true
 }
 
@@ -504,5 +536,6 @@ fi
 _skills_base="${url:-http://127.0.0.1:$port/mcp}"
 _skills_base="${_skills_base%/}"
 _sync_skills_bg "${_skills_base%/mcp}" "${combiner_cmd[@]}"
+_apply_project_bg "${_skills_base%/mcp}" "${combiner_cmd[@]}"
 
 exit 0

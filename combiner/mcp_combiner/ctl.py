@@ -1040,6 +1040,40 @@ async def cmd_session(args: argparse.Namespace) -> int:
     return 0 if code == 200 else 1
 
 
+async def cmd_project(args: argparse.Namespace) -> int:
+    """show: what the project files add up to for --dir. apply: send that on
+    --token's per-chat filter call (the Claude Code hook and the OpenCode plugin
+    use this; design 01M94FE369TJT705K0TFEJJHRE)."""
+    from pathlib import Path
+
+    from mcp_combiner.project_files import read_project_settings
+    from mcp_combiner.sampling_policy import DEFAULT_PROJECT_FILES
+
+    start = Path(args.dir or os.getcwd()).expanduser().resolve()
+    names: tuple[str, ...] = DEFAULT_PROJECT_FILES
+    try:
+        code, data = await _rest(args, "GET", "/sessions/project-config")
+        if code == 200 and isinstance(data, dict) and isinstance(data.get("projectFiles"), list):
+            names = tuple(str(n) for n in data["projectFiles"]) or DEFAULT_PROJECT_FILES
+    except httpx2.HTTPError:
+        if args.project_op == "apply":
+            raise
+    settings = read_project_settings(start, names, args.client)
+    for warning in settings.warnings:
+        print(f"project config: {warning}", file=sys.stderr)
+    if args.project_op == "show":
+        _emit(args, {"projectFiles": list(names), **settings.to_dict()})
+        return 0
+    if not args.token:
+        print("project apply requires --token", file=sys.stderr)
+        return 2
+    code, data = await _rest(
+        args, "POST", f"/sessions/token/{args.token}/filter", settings.filter_body()
+    )
+    _emit(args, data)
+    return 0 if code == 200 else 1
+
+
 def add_ctl_parsers(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     """Attach the control-plane subcommands to the top-level parser."""
 
@@ -1304,6 +1338,22 @@ def add_ctl_parsers(subparsers: "argparse._SubParsersAction[argparse.ArgumentPar
     p.add_argument("--servers", default=None, help="Comma-separated server names (for 'allow')")
     _common(p)
     p.set_defaults(func=cmd_session)
+
+    p = subparsers.add_parser(
+        "project",
+        help="A chat's project files (.mcp-combiner.json & co.): show what they add up to, "
+        "or apply them to a chat",
+    )
+    p.add_argument("project_op", choices=("show", "apply"))
+    p.add_argument("--dir", default=None, help="The chat's folder (default: the current one)")
+    p.add_argument("--token", default=None, help="Chat token to apply to (for 'apply')")
+    p.add_argument(
+        "--client",
+        default="",
+        help="Client name for clients.<name> overrides (e.g. claude-code, opencode)",
+    )
+    _common(p)
+    p.set_defaults(func=cmd_project)
 
 
 #: Extra advice when a command can't reach the combiner, by command name.
