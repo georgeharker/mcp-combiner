@@ -184,6 +184,7 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
     // 01M94FE369TJT705K0TFEJJHRE): the server filter shown here and applied on
     // the combiner per chat.
     let projectFilter: ServerFilter | undefined
+    let projectGeneration = 0
     const directSpec = settings.directTools
     const envUrl = env("MCP_COMPANION_COMBINER_URL") ?? env("PI_MCP_COMBINER_URL")
     const connInputsFor = (cfg: SessionConfig) => ({
@@ -400,15 +401,31 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 // apply them per chat (servers + sampling) before the first connect.
                 // Read with the default names now (the tool surface needs the filter
                 // at once), then again if the combiner names other files.
+                // Each session starts from "ask" (a previous session's "yes" must
+                // not carry over), and its answers are tied to it: the token is
+                // captured now, and a late answer for an earlier session is ignored.
                 const cwd = ctx.cwd
+                const projectToken = sessionToken(event, ctx)
+                const projectGen = ++projectGeneration
+                const stillCurrent = () => projectGen === projectGeneration
+                conn.setSamplingPolicy({ mode: "ask", context: false }, settings.samplingModel)
                 const applyProjectFiles = (names: string[]) => {
                     const project = readProjectConfig(cwd, names, "pi")
                     for (const w of project.warnings) clientLog("warn", `project config: ${w}`)
-                    projectFilter =
-                        project.only || project.disable.length
-                            ? { allow: project.only, deny: project.disable }
-                            : undefined
-                    return conn.applyProject(projectFilter ?? {}, project.sampling, settings.samplingModel)
+                    if (stillCurrent()) {
+                        projectFilter =
+                            project.only || project.disable.length
+                                ? { allow: project.only, deny: project.disable }
+                                : undefined
+                    }
+                    const filter = project.only || project.disable.length ? { allow: project.only, deny: project.disable } : {}
+                    return conn.applyProject(
+                        filter,
+                        project.sampling,
+                        settings.samplingModel,
+                        projectToken,
+                        stillCurrent,
+                    )
                 }
                 void applyProjectFiles(DEFAULT_PROJECT_FILES)
                     .then(async () => {

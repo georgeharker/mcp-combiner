@@ -45,6 +45,17 @@ import { DEFAULT_PROJECT_FILES } from "../client/project-config.js"
 /** The tool a request is running for: a stateless-revision input request
  *  (sampling, say) is answered inside its call, so the dialog can name it. */
 const runningTool = new AsyncLocalStorage<string>()
+const SAMPLING_ORDER = ["no", "ask", "yes"] as const
+
+/** The narrower of two sampling policies (mode and context). */
+function narrowSampling(
+    a: { mode: "yes" | "ask" | "no"; context: boolean },
+    b: { mode: "yes" | "ask" | "no"; context: boolean },
+): { mode: "yes" | "ask" | "no"; context: boolean } {
+    const mode = SAMPLING_ORDER[Math.min(SAMPLING_ORDER.indexOf(a.mode), SAMPLING_ORDER.indexOf(b.mode))]
+    return { mode, context: a.context && b.context }
+}
+
 /** _meta key the combiner names the asking upstream under (handshake asks). */
 const SERVER_META_KEY = "com.georgeharker.mcp-combiner/server"
 import type { CombinerConnection } from "../client/types.js"
@@ -1029,8 +1040,13 @@ export class NativeCombinerConnection implements CombinerConnection {
         filter: ServerFilter,
         sampling: { mode: "yes" | "ask" | "no"; context: boolean } | undefined,
         samplingModel?: string,
+        /** The session's token, captured at session_start (default: the current one). */
+        forToken?: string,
+        /** Whether this session is still current when the answer arrives; a late
+         *  answer for an earlier session must not set this session's policy. */
+        stillCurrent: () => boolean = () => true,
     ): Promise<void> {
-        const token = this.effectiveToken()
+        const token = forToken ?? this.effectiveToken()
         if (!token) throw new Error("no grouping token set (session not started)")
         const body: Record<string, unknown> = { sampling: sampling ?? null }
         const deny = new Set(filter.deny ?? [])
@@ -1045,8 +1061,14 @@ export class NativeCombinerConnection implements CombinerConnection {
         if (!res.ok) throw new Error(`project settings apply failed: ${res.status} ${await res.text().catch(() => "")}`)
         const doc = (await res.json().catch(() => ({}))) as { sampling?: { mode?: unknown; context?: unknown } }
         const mode = doc.sampling?.mode
-        if (mode === "yes" || mode === "ask" || mode === "no") {
-            this.setSamplingPolicy({ mode, context: doc.sampling?.context === true }, samplingModel)
+        if ((mode === "yes" || mode === "ask" || mode === "no") && stillCurrent()) {
+            // Narrowed again by the project's own setting: the client never
+            // goes wider than the project asked, whatever the answer says.
+            const answered: { mode: "yes" | "ask" | "no"; context: boolean } = {
+                mode,
+                context: doc.sampling?.context === true,
+            }
+            this.setSamplingPolicy(sampling ? narrowSampling(answered, sampling) : answered, samplingModel)
         }
         if (body.allowed_servers || body.disabled_servers) {
             this.log("info", `session server filter applied (${body.allowed_servers ? "allow" : "deny"}-list)`)
