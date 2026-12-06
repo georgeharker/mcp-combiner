@@ -288,11 +288,7 @@ export async function handleSampling(
             `Last message: ${excerpt(lastText(messages), 300) || "(none)"}`,
             maxTokens ? `Up to ${maxTokens} tokens.` : "",
             tools ? `It may call ${tools.length} tool(s): ${tools.map((t) => t.name).join(", ")}.` : "",
-            wantsContext
-                ? settings.context
-                    ? "It asked for your conversation; recent messages will be included."
-                    : "It asked for your conversation; it won't be included (context is off)."
-                : "",
+            conversationNote(params, wantsContext, Boolean(transcript)),
         ].filter(Boolean)
         if (!(await deps.confirm(`Sampling request from ${who}`, lines.join("\n")))) {
             throw new Error("the user declined the sampling request")
@@ -315,9 +311,29 @@ export async function handleSampling(
             throw new Error("the user declined to send the sampled reply")
         }
     } else {
-        deps.log("info", `sampling: answered ${who} with ${model.provider}/${model.id}`)
+        deps.log(
+            "info",
+            `sampling: answered ${who} with ${model.provider}/${model.id} ` +
+                `(${transcript ? "conversation included" : "no conversation"})`,
+        )
     }
     return result
+}
+
+/** The ``_meta`` key the combiner puts on a request whose includeContext its
+ *  policy cut (the value asked for; handshake revision only). */
+const CONTEXT_CUT_META_KEY = "com.georgeharker.mcp-combiner/contextCut"
+
+/** The dialog line saying whether the conversation goes to the model. Always
+ *  present, so "context off" is visible rather than just absent. */
+function conversationNote(params: Record<string, unknown>, wantsContext: boolean, included: boolean): string {
+    if (included) return "Conversation: your recent messages WILL be included."
+    if (wantsContext) return "Conversation: asked for, NOT included (context is off in this client)."
+    const meta = isRecord(params._meta) ? params._meta : {}
+    if (typeof meta[CONTEXT_CUT_META_KEY] === "string") {
+        return "Conversation: asked for, NOT included (the combiner's sampling policy doesn't allow context)."
+    }
+    return "Conversation: NOT included."
 }
 
 /** The session's recent conversation as plain text (user and assistant text

@@ -123,6 +123,9 @@ class TestGate:
         gated = sampling_policy.gate(_sampling("allServers"), "chat-1")
         assert isinstance(gated, mt.CreateMessageRequest)
         assert gated.params.include_context == "none"
+        # The client is told it was asked for and cut (handshake _meta).
+        assert gated.params.meta is not None
+        assert gated.params.meta[sampling_policy.CONTEXT_CUT_META_KEY] == "allServers"
 
         self._root(tmp_path, {"mode": "ask", "context": True})
         gated = sampling_policy.gate(_sampling("thisServer"), "chat-1")

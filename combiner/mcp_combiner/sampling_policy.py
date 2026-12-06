@@ -16,11 +16,18 @@ Design 01M94FE369TJT705K0TFEJJHRE.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import mcp.types as mt
 from fastmcp.exceptions import ToolError
+
+logger = logging.getLogger("mcp-combiner")
+
+#: ``_meta`` key on a sampling request whose ``includeContext`` the policy cut
+#: to ``"none"``: the value the upstream asked for (handshake clients only).
+CONTEXT_CUT_META_KEY = "com.georgeharker.mcp-combiner/contextCut"
 
 SamplingMode = Literal["yes", "ask", "no"]
 SAMPLING_MODES: tuple[SamplingMode, ...] = ("no", "ask", "yes")  # narrow -> wide
@@ -103,7 +110,15 @@ def gate(request: mt.InputRequest, token: str | None) -> mt.InputRequest:
         )
     params = request.params
     if not policy.context and params.include_context not in (None, "none"):
-        params = params.model_copy(update={"include_context": "none"})
+        logger.info(
+            "sampling: a request asked for the conversation (%s); context isn't allowed "
+            "for this chat, so it goes to the client as 'none'",
+            params.include_context,
+        )
+        # Tell a handshake client it was asked for and cut, so its dialog can
+        # say so (the 2026 wire carries no _meta on input requests).
+        meta = {**(params.meta or {}), CONTEXT_CUT_META_KEY: params.include_context}
+        params = params.model_copy(update={"include_context": "none", "meta": meta})
         return request.model_copy(update={"params": params})
     return request
 

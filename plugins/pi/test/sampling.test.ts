@@ -59,8 +59,25 @@ describe("approval", () => {
         expect(h.asked).toHaveLength(2)
         expect(h.asked[0]).toContain("'cribsheet'")
         expect(h.asked[0]).toContain("say hi")
-        expect(h.asked[0]).toContain("won't be included")
+        expect(h.asked[0]).toContain("Conversation: asked for, NOT included (context is off in this client)")
         expect(h.asked[1]).toContain("hello back")
+    })
+
+    it("the dialog says when the combiner cut the conversation, and when none was asked for", async () => {
+        const cut = harness({ approval: "ask", context: true }, [true, true])
+        await handleSampling(
+            {
+                ...REQUEST,
+                includeContext: "none",
+                _meta: { "com.georgeharker.mcp-combiner/contextCut": "thisServer" },
+            },
+            undefined,
+            cut.deps,
+        )
+        expect(cut.asked[0]).toContain("NOT included (the combiner's sampling policy doesn't allow context)")
+        const none = harness({ approval: "ask", context: true }, [true, true])
+        await handleSampling({ ...REQUEST, includeContext: "none" }, undefined, none.deps)
+        expect(none.asked[0]).toContain("Conversation: NOT included.")
     })
 
     it("ask: declining the request never runs the model", async () => {
