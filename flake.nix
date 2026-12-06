@@ -131,6 +131,10 @@
                 # mock-server subprocesses and reaches them over loopback, which the
                 # nix build sandbox does not permit — those run in ci.yml on a real
                 # runner (scripts/test.sh e2e).
+                # The shared project-file cases live at the repo root (the Pi
+                # and Lua suites read them too); put them where the test looks.
+                mkdir -p ../tests/fixtures
+                cp ${./tests/fixtures/project-files.json} ../tests/fixtures/project-files.json
                 pytest -q -m "not e2e"
                 # Mirror the project's mypy policy (ci.yml): strict is already
                 # enabled in pyproject [tool.mypy] and scoped to the package;
