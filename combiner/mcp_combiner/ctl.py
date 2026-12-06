@@ -1058,7 +1058,8 @@ async def cmd_project(args: argparse.Namespace) -> int:
     from mcp_combiner.project_files import read_project_settings
     from mcp_combiner.sampling_policy import DEFAULT_PROJECT_FILES
 
-    start = Path(args.dir or os.getcwd()).expanduser().resolve()
+    # As given (not resolved through symlinks), like the Pi and Neovim readers.
+    start = Path(os.path.abspath(Path(args.dir or os.getcwd()).expanduser()))
     names: tuple[str, ...] = DEFAULT_PROJECT_FILES
     try:
         code, data = await _rest(args, "GET", "/sessions/project-config")

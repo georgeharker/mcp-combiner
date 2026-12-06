@@ -80,7 +80,8 @@ describe("project files", () => {
             },
         })
         const project = readProjectConfig(inner, NAMES, "pi")
-        expect(project.sampling).toBeUndefined()
+        // An unreadable sampling value fails closed: it never widens.
+        expect(project.sampling).toEqual({ mode: "no", context: false })
         expect(project.disable).toEqual([])
         expect(project.warnings).toHaveLength(3)
         expect(project.warnings.join("\n")).toMatch(/not valid JSON[\s\S]*full definition[\s\S]*sampling must be/)

@@ -1034,7 +1034,8 @@ export class NativeCombinerConnection implements CombinerConnection {
         if (!token) throw new Error("no grouping token set (session not started)")
         const body: Record<string, unknown> = { sampling: sampling ?? null }
         const deny = new Set(filter.deny ?? [])
-        if (filter.allow?.length) body.allowed_servers = filter.allow.filter((s) => !deny.has(s))
+        // An empty allow list is sent as one (every server off), not dropped.
+        if (filter.allow !== undefined) body.allowed_servers = filter.allow.filter((s) => !deny.has(s))
         else if (deny.size) body.disabled_servers = [...deny]
         const res = await fetch(`${this.controlOrigin()}/sessions/token/${encodeURIComponent(token)}/filter`, {
             method: "POST",

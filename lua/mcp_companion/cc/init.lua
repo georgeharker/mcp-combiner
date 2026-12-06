@@ -986,6 +986,10 @@ function M._save_project_config_interactive(chat, format)
             vim.notify("mcp-companion: save failed — " .. err, vim.log.levels.ERROR)
             return
         end
+        if result.action == "refused" then
+            vim.notify("mcp-companion: save refused — " .. result.reason, vim.log.levels.ERROR)
+            return
+        end
         if result.action == "unchanged" then
             vim.notify("mcp-companion: " .. result.path .. " already up to date", vim.log.levels.INFO)
             return

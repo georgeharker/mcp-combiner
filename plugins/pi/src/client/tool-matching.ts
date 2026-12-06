@@ -33,7 +33,8 @@ export function applyServerFilter(
     if (!filter) return tools
     // Both can be set once ladder layers merge (an inherited allow list plus a
     // project's disables): a server must be allowed AND not denied.
-    const allow = filter.allow?.length ? filter.allow : undefined
+    // An empty allow list is a statement too: every server off.
+    const allow = filter.allow
     const deny = filter.deny?.length ? filter.deny : undefined
     return tools.filter(
         (t) =>

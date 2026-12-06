@@ -137,6 +137,13 @@ function M.toggle_in_project(server_name, done, opts)
         end
         return
     end
+    if result.action == "refused" then
+        notify("Project toggle refused: " .. result.reason, vim.log.levels.ERROR)
+        if done then
+            done(result.reason, nil)
+        end
+        return
+    end
     local label = result.now_visible and "visible" or "hidden"
     notify(string.format("%s %s in project (%s)", server_name, label, result.path))
     if done then

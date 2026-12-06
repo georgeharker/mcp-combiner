@@ -31,7 +31,6 @@ from mcp_combiner.sampling_policy import (
     DEFAULT_PROJECT_FILES,
     SamplingPolicy,
     narrower,
-    parse_sampling,
 )
 
 LEGACY_PROJECT_FILE = ".mcp-companion.json"
@@ -89,8 +88,24 @@ def _names(value: Any) -> list[str] | None:
     return None
 
 
+def _project_sampling(value: Any) -> SamplingPolicy | None:
+    """A project layer's sampling value, strictly: ``"yes"|"ask"|"no"`` or
+    ``{"mode": ..., "context": <bool>}``; ``None`` when it can't be read (the
+    caller then fails closed: an unreadable value must never widen)."""
+    if isinstance(value, str):
+        value = {"mode": value}
+    if not isinstance(value, dict) or value.get("mode") not in ("yes", "ask", "no"):
+        return None
+    context = value.get("context", False)
+    if not isinstance(context, bool):
+        return None
+    return SamplingPolicy(mode=value["mode"], context=context)
+
+
 def _apply(out: ProjectSettings, doc: dict[str, Any], where: str, legacy: bool) -> None:
-    servers = doc.get("servers", doc.get("mcpServers"))
+    servers = doc.get("servers")
+    if not isinstance(servers, dict):
+        servers = doc.get("mcpServers")
     if isinstance(servers, dict):
         for name, entry in servers.items():
             if not isinstance(entry, dict):
@@ -103,20 +118,24 @@ def _apply(out: ProjectSettings, doc: dict[str, Any], where: str, legacy: bool) 
                     "per project aren't supported yet (ignored)"
                 )
     only = _names(doc.get("onlyServers"))
-    if legacy:
-        only = only or _names(doc.get("allowed_servers"))
+    if "onlyServers" in doc and only is None:
+        out.warnings.append(f"{where}: onlyServers must be a list of server names; ignored")
+    if legacy and only is None:
+        only = _names(doc.get("allowed_servers"))
         for name in _names(doc.get("disabled_servers")) or []:
             if name not in out.disable:
                 out.disable.append(name)
     if only is not None:
         out.only = only
     if "sampling" in doc:
-        try:
-            layer = parse_sampling(doc["sampling"], f"{where}: sampling")
-        except ValueError as e:
-            out.warnings.append(f"{e}; ignored")
-        else:
-            out.sampling = layer if out.sampling is None else narrower(out.sampling, layer)
+        layer = _project_sampling(doc["sampling"])
+        if layer is None:
+            out.warnings.append(
+                f'{where}: sampling must be "yes", "ask", "no" or {{"mode", "context"}}; '
+                'treated as "no"'
+            )
+            layer = SamplingPolicy(mode="no")
+        out.sampling = layer if out.sampling is None else narrower(out.sampling, layer)
 
 
 def read_project_settings(start: Path, names: tuple[str, ...], client: str) -> ProjectSettings:

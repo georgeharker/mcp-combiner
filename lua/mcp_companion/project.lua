@@ -90,13 +90,15 @@ function M.find_files(start_dir)
     for i = #dirs, 1, -1 do
         for _, name in ipairs(project_files) do
             local path = vim.fs.joinpath(dirs[i], name)
-            if vim.uv.fs_stat(path) then
+            local st = vim.uv.fs_stat(path)
+            if st and st.type == "file" then
                 table.insert(out, path)
             end
         end
         if not vim.tbl_contains(project_files, LEGACY_PROJECT_FILE) then
             local legacy = vim.fs.joinpath(dirs[i], LEGACY_PROJECT_FILE)
-            if vim.uv.fs_stat(legacy) then
+            local st = vim.uv.fs_stat(legacy)
+            if st and st.type == "file" then
                 table.insert(out, legacy)
             end
         end
@@ -115,7 +117,19 @@ function M.find_root(start_dir)
     if not file then
         return nil, nil
     end
-    return vim.fs.dirname(file), file
+    -- In the nearest folder, a current-name file wins over the retired one
+    -- (a save must not go to the legacy file, whose format drops new keys).
+    local dir = vim.fs.dirname(file)
+    for i = #files, 1, -1 do
+        if vim.fs.dirname(files[i]) ~= dir then
+            break
+        end
+        if not is_legacy(files[i]) then
+            file = files[i]
+            break
+        end
+    end
+    return dir, file
 end
 
 --- Read and parse the project file at *file_path*.
@@ -258,18 +272,22 @@ end
 
 local SAMPLING_MODES = { "no", "ask", "yes" } -- narrow -> wide
 
+--- A layer's sampling value, strictly. One that can't be read fails CLOSED
+--- ("no", with an error to report): an unreadable value must never widen.
 --- @param v any
---- @return table|nil sampling {mode, context}
+--- @return table sampling {mode, context}
 --- @return string|nil error
 local function parse_sampling(v)
-    if v == nil then
-        return nil, nil
-    end
     local raw = type(v) == "string" and { mode = v } or v
-    if type(raw) ~= "table" or not vim.tbl_contains(SAMPLING_MODES, raw.mode) then
-        return nil, 'sampling must be "yes", "ask", "no" or {mode, context}'
+    local context = type(raw) == "table" and raw.context
+    if context == nil then
+        context = false
     end
-    return { mode = raw.mode, context = raw.context == true }, nil
+    if type(raw) ~= "table" or not vim.tbl_contains(SAMPLING_MODES, raw.mode) or type(context) ~= "boolean" then
+        return { mode = "no", context = false },
+            'sampling must be "yes", "ask", "no" or {mode, context}; treated as "no"'
+    end
+    return { mode = raw.mode, context = context }, nil
 end
 
 --- @param a table|nil
@@ -295,19 +313,27 @@ local function narrow_sampling(a, b)
 end
 
 --- Validate one layer of a ``.mcp-combiner.json`` (top level, or a
---- ``clients.<name>`` section) into the internal shape.
+--- ``clients.<name>`` section) into the internal shape. Key by key: a bad key
+--- is reported and skipped, the rest of the layer still applies (a bad
+--- sampling value fails closed instead).
 --- @param raw table
 --- @param where string
 --- @param allow_clients boolean
---- @return table|nil config
---- @return string|nil error
+--- @return table config
 local function validate_new(raw, where, allow_clients)
     local cfg = {}
-    local servers = raw.servers or raw.mcpServers
+    local function warn(msg)
+        log.warn("project config (%s): %s", where, msg)
+    end
+    local servers = raw.servers
+    if type(servers) ~= "table" or vim.islist(servers) and next(servers) ~= nil then
+        servers = raw.mcpServers
+    end
+    if servers ~= nil and (type(servers) ~= "table" or (vim.islist(servers) and next(servers) ~= nil)) then
+        warn("servers must be an object of server name -> settings; ignored")
+        servers = nil
+    end
     if servers ~= nil then
-        if type(servers) ~= "table" or vim.islist(servers) then
-            return nil, where .. ": servers must be an object of server name -> settings"
-        end
         local disabled = {}
         for name, entry in pairs(servers) do
             if type(entry) == "table" then
@@ -315,10 +341,10 @@ local function validate_new(raw, where, allow_clients)
                     table.insert(disabled, name)
                 end
                 if entry.command ~= nil or entry.url ~= nil then
-                    log.warn(
-                        "project config (%s): server '%s' is a full definition; extra upstreams per project aren't supported yet (ignored)",
-                        where,
-                        name
+                    warn(
+                        "server '"
+                            .. name
+                            .. "' is a full definition; extra upstreams per project aren't supported yet (ignored)"
                     )
                 end
             end
@@ -329,48 +355,53 @@ local function validate_new(raw, where, allow_clients)
         end
     end
     if raw.onlyServers ~= nil then
-        if type(raw.onlyServers) ~= "table" then
-            return nil, where .. ": onlyServers must be an array of strings"
-        end
-        for i, v in ipairs(raw.onlyServers) do
-            if type(v) ~= "string" or v == "" then
-                return nil, where .. ": onlyServers[" .. i .. "] must be a non-empty string"
+        local ok = type(raw.onlyServers) == "table"
+        if ok then
+            for _, v in ipairs(raw.onlyServers) do
+                if type(v) ~= "string" or v == "" then
+                    ok = false
+                end
             end
         end
-        cfg.allowed_servers = raw.onlyServers
+        if ok then
+            cfg.allowed_servers = raw.onlyServers
+        else
+            warn("onlyServers must be a list of server names; ignored")
+        end
     end
-    local sampling, serr = parse_sampling(raw.sampling)
-    if serr then
-        return nil, where .. ": " .. serr
+    if raw.sampling ~= nil or raw.sampling == vim.NIL then
+        local sampling, serr = parse_sampling(raw.sampling)
+        if serr then
+            warn(serr)
+        end
+        cfg.sampling = sampling
     end
-    cfg.sampling = sampling
-    -- The Neovim-only keys, validated as in the legacy file.
-    local legacy_part, lerr = validate_legacy({
-        tool_system_prompts = raw.tool_system_prompts,
-        auto_approve = raw.auto_approve,
-    })
-    if not legacy_part then
-        return nil, where .. ": " .. lerr
+    -- The Neovim-only keys, validated one at a time as in the legacy file.
+    for _, key in ipairs({ "tool_system_prompts", "auto_approve" }) do
+        if raw[key] ~= nil then
+            local part, lerr = validate_legacy({ [key] = raw[key] })
+            if part then
+                cfg[key] = part[key]
+            else
+                warn(lerr .. "; ignored")
+            end
+        end
     end
-    cfg.tool_system_prompts = legacy_part.tool_system_prompts
-    cfg.auto_approve = legacy_part.auto_approve
     if allow_clients and raw.clients ~= nil then
         if type(raw.clients) ~= "table" or vim.islist(raw.clients) then
-            return nil, where .. ": clients must be an object"
-        end
-        cfg.adapters = {}
-        for name, section in pairs(raw.clients) do
-            if type(section) ~= "table" then
-                return nil, where .. ": clients." .. tostring(name) .. " must be an object"
+            warn("clients must be an object; ignored")
+        else
+            cfg.adapters = {}
+            for name, section in pairs(raw.clients) do
+                if type(section) == "table" then
+                    cfg.adapters[name] = validate_new(section, where .. " clients." .. name, false)
+                else
+                    warn("clients." .. tostring(name) .. " must be an object; ignored")
+                end
             end
-            local sub, err = validate_new(section, where .. " clients." .. name, false)
-            if not sub then
-                return nil, err
-            end
-            cfg.adapters[name] = sub
         end
     end
-    return cfg, nil
+    return cfg
 end
 
 --- Merge *layer* onto *base* (inner over outer): disables add up, an allow
@@ -429,7 +460,7 @@ function M.read_file(file)
         notice_legacy(file)
         return validate_legacy(raw)
     end
-    return validate_new(raw, file, true)
+    return validate_new(raw, file, true), nil
 end
 
 --- Resolve the per-project auto-approve override for a server, if any.
@@ -447,13 +478,17 @@ function M.resolve_auto_approve(server_name, start_dir)
 end
 
 --- Discover and load the project config, if any.
---- Returns the validated config table or nil if no project file is in scope.
---- Errors (parse, validation) are logged at warn level and surfaced as nil so
---- callers fall through to their global defaults.
+--- Returns the merged config table or nil if no project file is in scope.
+--- Every file walked up from *start_dir* is merged, outermost first; with
+--- *client* (an adapter / agent name), each file's ``clients.<client>``
+--- section (legacy: ``adapters.<client>``) is applied right after that file's
+--- top level, as the Pi and Python readers do. Unreadable files are logged
+--- and skipped.
 --- @param start_dir? string Defaults to vim.fn.getcwd().
+--- @param client? string
 --- @return table|nil config
 --- @return string|nil root_dir
-function M.resolve(start_dir)
+function M.resolve(start_dir, client)
     local files = M.find_files(start_dir)
     if #files == 0 then
         return nil, nil
@@ -464,6 +499,10 @@ function M.resolve(start_dir)
         local layer, err = M.read_file(file)
         if layer then
             cfg = merge(cfg, layer)
+            local section = client and layer.adapters and layer.adapters[client]
+            if section then
+                cfg = merge(cfg, section)
+            end
         else
             log.warn("project config (%s): %s", file, err)
         end
@@ -477,21 +516,17 @@ end
 --- @param adapter_name? string
 --- @return table|nil {mode, context}
 function M.resolve_sampling(start_dir, adapter_name)
-    local cfg = M.resolve(start_dir)
-    if not cfg then
-        return nil
-    end
-    local section = adapter_name and cfg.adapters and cfg.adapters[adapter_name]
-    return narrow_sampling(cfg.sampling, section and section.sampling or nil)
+    local cfg = M.resolve(start_dir, adapter_name)
+    return cfg and cfg.sampling or nil
 end
 
 --- Decide the per-session allowed-servers list.
 --- Project file wins; otherwise fall back to ``auto_*_tools`` from cc config.
 ---
 --- Resolution order (first match wins):
----   1. ``.mcp-companion.json`` ``adapters.<adapter_name>`` — adapter-specific project override.
----   2. ``.mcp-companion.json`` top-level ``allowed_servers`` / ``disabled_servers``.
----   3. ``auto_value`` — the (already adapter-resolved) global cc setting.
+---   1. The project files walked up from *start_dir* (each file's top level,
+---      then its ``clients.<adapter_name>`` section), merged outermost first.
+---   2. ``auto_value`` — the (already adapter-resolved) global cc setting.
 ---
 --- Returns one of:
 ---   * ``nil``       — no filter, expose all servers (the combiner's default).
@@ -508,12 +543,9 @@ end
 --- @param adapter_name? string Adapter name to check for per-adapter project overrides.
 --- @return string[]|nil allowed
 function M.resolve_allowed(auto_value, known_servers, start_dir, adapter_name)
-    local project_cfg = M.resolve(start_dir)
+    -- Each file's adapter section layers after that file's top level.
+    local project_cfg = M.resolve(start_dir, adapter_name)
     if project_cfg then
-        -- Adapter-specific project entry takes priority over the top-level filter.
-        if adapter_name and project_cfg.adapters and project_cfg.adapters[adapter_name] then
-            return M._apply_project_to_allowed(project_cfg.adapters[adapter_name], known_servers)
-        end
         return M._apply_project_to_allowed(project_cfg, known_servers)
     end
 
@@ -730,9 +762,12 @@ end
 --- @param value any
 --- @param indent? string
 --- @return string
-function M.encode_doc(value, indent)
+function M.encode_doc(value, indent, as_object)
     indent = indent or ""
     local inner = indent .. "    "
+    if as_object and type(value) == "table" and next(value) == nil then
+        return "{}" -- an emptied document is an object, not []
+    end
     if type(value) == "table" then
         -- vim.json.decode gives an empty object a marker metatable; any other
         -- empty table is an empty array (onlyServers = []).
@@ -930,13 +965,21 @@ function M.save(opts)
         -- .mcp-combiner.json: change only the server keys, keep the rest
         -- (sampling, clients, the Neovim keys, extra fields).
         local doc = {}
-        if existing and existing ~= "" then
+        if existing and existing:match("%S") then
             local ok, decoded = pcall(vim.json.decode, existing)
-            if ok and type(decoded) == "table" then
-                doc = decoded
+            if not ok or type(decoded) ~= "table" or (vim.islist(decoded) and next(decoded) ~= nil) then
+                -- Never overwrite a file we can't read: its other keys would be lost.
+                return {
+                    action = "refused",
+                    path = path,
+                    payload = payload,
+                    existing = existing,
+                    reason = path .. " isn't valid JSON (fix it first; it was not changed)",
+                }
             end
+            doc = decoded
         end
-        contents = M.encode_doc(M.apply_payload(doc, payload))
+        contents = M.encode_doc(M.apply_payload(doc, payload), nil, true) .. "\n"
     end
 
     if existing == contents then

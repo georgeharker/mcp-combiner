@@ -79,7 +79,8 @@ def test_bad_values_are_reported_not_fatal(tmp_path: Path) -> None:
         {"sampling": "maybe", "servers": {"extra": {"command": "npx"}}},
     )
     s = read_project_settings(tmp_path / "x", NAMES, "")
-    assert s.sampling is None and s.disable == []
+    # An unreadable sampling value fails closed: it never widens.
+    assert s.sampling == SamplingPolicy("no") and s.disable == []
     assert len(s.warnings) == 3
 
 

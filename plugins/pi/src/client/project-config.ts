@@ -19,7 +19,7 @@
 // `.mcp-companion.json` (the Neovim plugin's old name, keys allowed_servers /
 // disabled_servers / adapters) is still read, with a warning to rename it.
 
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { dirname, join, parse } from "node:path"
 
 export type SamplingMode = "yes" | "ask" | "no"
@@ -48,17 +48,27 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 function stringList(v: unknown): string[] | undefined {
-    return Array.isArray(v) && v.every((s) => typeof s === "string") ? (v as string[]) : undefined
+    return Array.isArray(v) && v.every((s) => typeof s === "string" && s !== "") ? (v as string[]) : undefined
 }
 
-function asSampling(v: unknown, where: string, warnings: string[]): ProjectSampling | undefined {
-    if (v === undefined) return undefined
-    const raw = typeof v === "string" ? { mode: v } : v
-    if (!isRecord(raw) || !MODES.includes(raw.mode as SamplingMode)) {
-        warnings.push(`${where}: sampling must be "yes", "ask", "no" or {mode, context}; ignored`)
-        return undefined
+function isFile(path: string): boolean {
+    try {
+        return statSync(path).isFile()
+    } catch {
+        return false
     }
-    return { mode: raw.mode as SamplingMode, context: raw.context === true }
+}
+
+/** A layer's sampling value, strictly. One that can't be read fails CLOSED
+ *  ("no"): an unreadable value must never widen what the project allows. */
+function asSampling(v: unknown, where: string, warnings: string[]): ProjectSampling {
+    const raw = typeof v === "string" ? { mode: v } : v
+    const context = isRecord(raw) ? (raw.context ?? false) : false
+    if (!isRecord(raw) || !MODES.includes(raw.mode as SamplingMode) || typeof context !== "boolean") {
+        warnings.push(`${where}: sampling must be "yes", "ask", "no" or {mode, context}; treated as "no"`)
+        return { mode: "no", context: false }
+    }
+    return { mode: raw.mode as SamplingMode, context }
 }
 
 function narrow(a: ProjectSampling | undefined, b: ProjectSampling | undefined): ProjectSampling | undefined {
@@ -78,10 +88,10 @@ export function findProjectFiles(cwd: string, names: string[]): { path: string; 
         const here: { path: string; legacy: boolean }[] = []
         for (const name of names) {
             const path = join(dir, name)
-            if (existsSync(path)) here.push({ path, legacy: false })
+            if (isFile(path)) here.push({ path, legacy: false })
         }
         const legacy = join(dir, LEGACY_PROJECT_FILE)
-        if (!names.includes(LEGACY_PROJECT_FILE) && existsSync(legacy)) here.push({ path: legacy, legacy: true })
+        if (!names.includes(LEGACY_PROJECT_FILE) && isFile(legacy)) here.push({ path: legacy, legacy: true })
         found.unshift(...here)
         if (dir === root) break
         const parent = dirname(dir)
@@ -111,11 +121,14 @@ function applyKeys(
         }
     }
     const only = stringList(doc.onlyServers) ?? (legacy ? stringList(doc.allowed_servers) : undefined)
+    if ("onlyServers" in doc && !stringList(doc.onlyServers)) {
+        out.warnings.push(`${where}: onlyServers must be a list of server names; ignored`)
+    }
     if (only) out.only = only
     if (legacy) {
         for (const name of stringList(doc.disabled_servers) ?? []) if (!out.disable.includes(name)) out.disable.push(name)
     }
-    out.sampling = narrow(out.sampling, asSampling(doc.sampling, where, out.warnings))
+    if ("sampling" in doc) out.sampling = narrow(out.sampling, asSampling(doc.sampling, where, out.warnings))
 }
 
 /** Read and merge the project files for *cwd*, for the client *client*

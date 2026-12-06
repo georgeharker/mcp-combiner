@@ -17,6 +17,7 @@ SELF_CONTAINED=(
     test_native
     test_ops
     test_project
+    test_project_shared
     test_cc_resolve_session
     test_acp_tools_filter
     test_list_paging

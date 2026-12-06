@@ -1,0 +1,153 @@
+{
+    "$comment": "Shared cases for the three project-file readers (Python combiner/mcp_combiner/project_files.py, Pi plugins/pi/src/client/project-config.ts, Neovim lua/mcp_companion/project.lua); each suite runs every case and must get the same result. files: relative path -> JSON value, or a raw string written as is, or {\"$dir\": true} for a directory. start: the chat's folder, relative to the tree. client: the client section to apply. expect: disable (sorted), only (list or null), sampling ({mode, context} or null). Rules: disables add up; onlyServers replaces an inherited allow list ([] means every server off); sampling only narrows, and an unreadable sampling value fails closed (no); a bad key is skipped, not the whole file; client sections apply file by file after that file's top level; servers that isn't an object falls back to mcpServers; a directory named like a project file is skipped.",
+    "cases": [
+        {
+            "name": "layers merge outermost first",
+            "files": {
+                ".mcp-combiner.json": {
+                    "servers": { "jina": { "disabled": true } },
+                    "onlyServers": ["github", "jina", "todoist"],
+                    "sampling": { "mode": "ask", "context": true }
+                },
+                "a/b/.mcp-combiner.json": {
+                    "servers": { "todoist": { "disabled": true } },
+                    "onlyServers": ["github", "todoist"],
+                    "sampling": "yes"
+                }
+            },
+            "start": "a/b",
+            "client": "pi",
+            "expect": { "disable": ["jina", "todoist"], "only": ["github", "todoist"], "sampling": { "mode": "ask", "context": false } }
+        },
+        {
+            "name": "a client section layers after its file's top level, and inherits outer disables",
+            "files": {
+                ".mcp-combiner.json": { "servers": { "jina": { "disabled": true } } },
+                "a/.mcp-combiner.json": {
+                    "sampling": "yes",
+                    "clients": { "cli": { "servers": { "x": { "disabled": true } }, "sampling": "no" } }
+                }
+            },
+            "start": "a",
+            "client": "cli",
+            "expect": { "disable": ["jina", "x"], "only": null, "sampling": { "mode": "no", "context": false } }
+        },
+        {
+            "name": "another client's section doesn't apply",
+            "files": {
+                ".mcp-combiner.json": {
+                    "sampling": "yes",
+                    "clients": { "other": { "sampling": "no", "servers": { "x": { "disabled": true } } } }
+                }
+            },
+            "start": ".",
+            "client": "cli",
+            "expect": { "disable": [], "only": null, "sampling": { "mode": "yes", "context": false } }
+        },
+        {
+            "name": "client sections apply file by file (an inner top-level allow list replaces an outer section's)",
+            "files": {
+                ".mcp-combiner.json": { "clients": { "cli": { "onlyServers": ["a"] } } },
+                "in/.mcp-combiner.json": { "onlyServers": ["b"] }
+            },
+            "start": "in",
+            "client": "cli",
+            "expect": { "disable": [], "only": ["b"], "sampling": null }
+        },
+        {
+            "name": "an empty allow list means every server off",
+            "files": { ".mcp-combiner.json": { "onlyServers": [] } },
+            "start": ".",
+            "client": "pi",
+            "expect": { "disable": [], "only": [], "sampling": null }
+        },
+        {
+            "name": "sampling null fails closed, and the file's other keys still apply",
+            "files": { ".mcp-combiner.json": { "servers": { "jina": { "disabled": true } }, "sampling": null } },
+            "start": ".",
+            "client": "pi",
+            "expect": { "disable": ["jina"], "only": null, "sampling": { "mode": "no", "context": false } }
+        },
+        {
+            "name": "a non-boolean context fails closed",
+            "files": { ".mcp-combiner.json": { "sampling": { "mode": "yes", "context": "yes" } } },
+            "start": ".",
+            "client": "pi",
+            "expect": { "disable": [], "only": null, "sampling": { "mode": "no", "context": false } }
+        },
+        {
+            "name": "a sampling object without a mode fails closed",
+            "files": { ".mcp-combiner.json": { "sampling": { "context": false } } },
+            "start": ".",
+            "client": "pi",
+            "expect": { "disable": [], "only": null, "sampling": { "mode": "no", "context": false } }
+        },
+        {
+            "name": "an unknown sampling mode fails closed",
+            "files": { ".mcp-combiner.json": { "sampling": "maybe" } },
+            "start": ".",
+            "client": "pi",
+            "expect": { "disable": [], "only": null, "sampling": { "mode": "no", "context": false } }
+        },
+        {
+            "name": "a bad allow list is skipped, the rest of the file applies",
+            "files": { ".mcp-combiner.json": { "servers": { "jina": { "disabled": true } }, "onlyServers": ["a", ""] } },
+            "start": ".",
+            "client": "pi",
+            "expect": { "disable": ["jina"], "only": null, "sampling": null }
+        },
+        {
+            "name": "servers that isn't an object falls back to mcpServers",
+            "files": { ".mcp-combiner.json": { "servers": "x", "mcpServers": { "jina": { "disabled": true } } } },
+            "start": ".",
+            "client": "pi",
+            "expect": { "disable": ["jina"], "only": null, "sampling": null }
+        },
+        {
+            "name": "a full server definition is not loaded",
+            "files": { ".mcp-combiner.json": { "servers": { "extra": { "command": "npx", "args": ["x"] } } } },
+            "start": ".",
+            "client": "pi",
+            "expect": { "disable": [], "only": null, "sampling": null }
+        },
+        {
+            "name": "an unreadable outer file is skipped, the inner one applies",
+            "files": {
+                ".mcp-combiner.json": "{ not json",
+                "in/.mcp-combiner.json": { "servers": { "a": { "disabled": true } } }
+            },
+            "start": "in",
+            "client": "pi",
+            "expect": { "disable": ["a"], "only": null, "sampling": null }
+        },
+        {
+            "name": "a directory named like a project file is skipped",
+            "files": {
+                ".mcp-combiner.json": { "$dir": true },
+                "in/.mcp-combiner.json": { "servers": { "a": { "disabled": true } } }
+            },
+            "start": "in",
+            "client": "pi",
+            "expect": { "disable": ["a"], "only": null, "sampling": null }
+        },
+        {
+            "name": "the retired .mcp-companion.json is read with its old keys",
+            "files": {
+                ".mcp-companion.json": { "disabled_servers": ["jina"], "adapters": { "cli": { "allowed_servers": ["github"] } } }
+            },
+            "start": ".",
+            "client": "cli",
+            "expect": { "disable": ["jina"], "only": ["github"], "sampling": null }
+        },
+        {
+            "name": "legacy and new files in one tree both apply",
+            "files": {
+                ".mcp-companion.json": { "disabled_servers": ["jina"] },
+                "sub/.mcp-combiner.json": { "servers": { "github": { "disabled": true } } }
+            },
+            "start": "sub",
+            "client": "pi",
+            "expect": { "disable": ["github", "jina"], "only": null, "sampling": null }
+        }
+    ]
+}
