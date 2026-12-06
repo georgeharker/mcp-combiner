@@ -300,6 +300,22 @@ describe("offers2026 (the extension's auto protocol)", () => {
         }
     })
 
+    it("every new connection asks again (reconnects re-probe)", async () => {
+        const conn = makeConnection(new FakeCombiner(() => ({ result: {} })))
+        let probes = 0
+        conn.probe = async () => {
+            probes++
+            return false // handshake: what the in-memory fake speaks
+        }
+        conn.bindUi({ hasUI: false })
+        conn.setToken("tok-reprobe")
+        await conn.ensureConnected()
+        await conn.reset("combiner restarted")
+        await conn.ensureConnected()
+        expect(probes).toBe(2)
+        await conn.reset("test end")
+    })
+
     it("pickProtocol remembers only a definite answer", async () => {
         const conn = makeConnection(new FakeCombiner(() => ({ result: {} })))
         const answers: (boolean | undefined)[] = [undefined, true]

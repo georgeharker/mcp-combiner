@@ -431,6 +431,8 @@ export class NativeCombinerConnection implements CombinerConnection {
 
     /** The pi-mcp protocol mode for the next connect: "auto" asks the combiner
      *  (once per combiner URL) and picks 2026-07-28 when it is offered. */
+    /** Whether the combiner offers 2026-07-28, as definitely answered during the
+     *  current connect (cleared at the start of each one: reconnects re-probe). */
     private discovered = new Map<string, boolean>()
     /** Test seam: the discover probe (default offers2026). */
     probe: ((url: URL, bearer: string | undefined) => Promise<boolean | undefined>) | undefined
@@ -643,6 +645,9 @@ export class NativeCombinerConnection implements CombinerConnection {
         }
         const bearer = this.conn.bearerTokenEnv ? process.env[this.conn.bearerTokenEnv] : undefined
 
+        // Every new connection asks again (the combiner may have restarted with
+        // another clientProtocol); retries within this connect reuse an answer.
+        this.discovered.delete(this.conn.baseUrl)
         this.state = "connecting"
         const genAtStart = this.generation
         const attempt = async (): Promise<McpClient> => {
