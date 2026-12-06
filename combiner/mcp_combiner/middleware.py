@@ -201,7 +201,9 @@ class ToolProcessingMiddleware(Middleware):
 
                 # Build the session_id -> token reverse map used to route
                 # neovim_* calls back to the editor that owns this chat.
-                nvim_proxy.record_session_token(sid)
+                nvim_proxy.record_session_token(
+                    sid, per_request=_is_2026_request(context.fastmcp_context)
+                )
                 # A chat that turned collections on is still here.
                 RUNTIME.sessions.touch_chat(RUNTIME.sessions.chat_ref(sid))
 
@@ -745,13 +747,21 @@ class ToolProcessingMiddleware(Middleware):
                 # call so the question can go back to this 2026-era client. A
                 # 2026-era upstream's own ask passes through, its state wrapped.
                 server = call_server
+                # The call is recorded inside the held task, so build it here:
+                # the held call is keyed by its tag (not just the request id).
+                call = _call_of(context, server)
 
                 async def _run_upstream() -> ToolResult:
                     return asks.wrap_upstream(
-                        await _call_healing(context, call_next, server), server
+                        await _call_healing(context, call_next, server, call=call), server
                     )
 
-                result = await heldcalls.start(_run_upstream, _chat_token(), str(fctx.request_id))
+                result = await heldcalls.start(
+                    _run_upstream,
+                    _chat_token(),
+                    str(fctx.request_id),
+                    call_tag=call.tag if call is not None else None,
+                )
             else:
                 result = await _call_healing(context, call_next, call_server)
                 if fctx is not None and not era_2026:
@@ -978,12 +988,15 @@ async def _call_healing(
     context: MiddlewareContext[mt.CallToolRequestParams],
     call_next: CallNext[mt.CallToolRequestParams, ToolResult],
     server: str | None,
+    *,
+    call: inflight.Call | None = None,
 ) -> ToolResult:
     """Run the call; if the chat's isolated upstream session turns out to be
     dead (the server restarted outside the combiner and rejects it), drop it
     and run the call once more on a fresh session. Safe to retry: a rejected
-    session never reached the tool."""
-    with inflight.record(_call_of(context, server)):
+    session never reached the tool. *call* is the in-flight record to use
+    (default: one captured now)."""
+    with inflight.record(call if call is not None else _call_of(context, server)):
         return await _call_healing_inner(context, call_next, server)
 
 

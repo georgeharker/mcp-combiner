@@ -178,6 +178,27 @@ class TestRoutes:
         # The request's other fields weren't applied either.
         assert client.get("/sessions/token/chat-p/filter").json()["disabled_servers"] == []
 
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {"collection_on": "no-such-collection"},
+            {"collections": {"x": "on"}},
+            {"enabled_servers": "everything"},
+            {"allowed_servers": "abc"},
+        ],
+    )
+    def test_any_bad_field_is_a_400_and_changes_nothing(
+        self, client: TestClient, bad: dict[str, Any]
+    ) -> None:
+        resp = client.post(
+            "/sessions/token/chat-p/filter",
+            json={"sampling": "no", "disabled_servers": ["everything"], **bad},
+        )
+        assert resp.status_code == 400
+        state = client.get("/sessions/token/chat-p/filter").json()
+        assert state["disabled_servers"] == []
+        assert state["sampling"]["mode"] == "yes"
+
     def test_delete_clears_it(self, client: TestClient) -> None:
         client.post("/sessions/token/chat-p/filter", json={"sampling": "no"})
         client.delete("/sessions/token/chat-p/filter")

@@ -146,17 +146,22 @@ async def start(
     token: str | None,
     request_id: str,
     wrap: Wrap = InputRequiredToolResult,
+    call_tag: str | None = None,
 ) -> Any:
     """Run an upstream request for a 2026-era client, holding it if it asks.
-    *wrap* puts a question in the request's own fastmcp result type."""
+    *wrap* puts a question in the request's own fastmcp result type. *call_tag*
+    names the in-flight call the upstream's questions arrive under (default:
+    the active one, for callers that record it before starting)."""
     from mcp_combiner import inflight
 
-    active = inflight.active()
+    if call_tag is None:
+        active = inflight.active()
+        call_tag = active.tag if active is not None else None
     held = HeldCall(
         token=token,
         origin_request_id=request_id,
         wrap=wrap,
-        call_tag=active.tag if active is not None else None,
+        call_tag=call_tag,
     )
     _register(held)
 

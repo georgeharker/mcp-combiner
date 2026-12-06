@@ -53,11 +53,12 @@ _NVIM_INSTANCE_DESC = (
 # --- Routing tables ---
 # session_id -> token: keyed by context.fastmcp_context.session_id (the id the
 # tool middleware sees), recovered from the X-MCP-Combiner-Session header.
-# Bounded, least recently seen dropped first: on the 2026 revision every request
-# is its own session id, so an unbounded map grew by one entry per request
-# forever. A live handshake session is re-recorded on every request it makes
-# (record_session_token), so it stays at the fresh end.
-_session_tokens: OrderedDict[str, str] = OrderedDict()
+# Two maps. Handshake sessions live as long as their connection, however idle,
+# so they are kept until they disconnect (pruned against the live connections
+# once the map is large). On the 2026 revision every request is its own session
+# id, so those go in a bounded map, least recently seen dropped first.
+_session_tokens: dict[str, str] = {}
+_request_tokens: OrderedDict[str, str] = OrderedDict()
 _SESSION_TOKENS_MAX = 4096
 # token -> instance_id: a chat (token) is bound to one editor via POST /neovim/bind.
 _token_instances: dict[str, str] = {}
@@ -78,27 +79,45 @@ def is_nvim_tool(name: str) -> bool:
     return name.startswith(_NVIM_PREFIX)
 
 
-def record_session_token(session_id: str | None) -> None:
+def record_session_token(session_id: str | None, *, per_request: bool = False) -> None:
     """Build the session_id -> token reverse map for neovim_* routing.
 
     Keyed by context.fastmcp_context.session_id (the id the tool middleware
     sees), which differs from the transport's mcp-session-id header. The token
     arrives via the X-MCP-Combiner-Session header — sent by the client directly,
     or injected from the /mcp/<token> URL by TokenRewriteMiddleware.
+    *per_request*: a 2026-07-28 request, whose session id is its own.
     """
     if not session_id:
         return
     if session_id in _session_tokens:
-        _session_tokens.move_to_end(session_id)
+        return
+    if session_id in _request_tokens:
+        _request_tokens.move_to_end(session_id)
         return
     from fastmcp.server.dependencies import get_http_headers
 
     headers = get_http_headers()
     token = headers.get("x-mcp-combiner-session")
-    if token:
-        _session_tokens[session_id] = token
-        while len(_session_tokens) > _SESSION_TOKENS_MAX:
-            _session_tokens.popitem(last=False)
+    if not token:
+        return
+    if per_request:
+        _request_tokens[session_id] = token
+        while len(_request_tokens) > _SESSION_TOKENS_MAX:
+            _request_tokens.popitem(last=False)
+        return
+    _session_tokens[session_id] = token
+    if len(_session_tokens) > _SESSION_TOKENS_MAX:
+        _prune_disconnected()
+
+
+def _prune_disconnected() -> None:
+    """Drop handshake sessions that are no longer connected."""
+    from mcp_combiner.runtime import RUNTIME, connection_session_id
+
+    live = {connection_session_id(c) for c in RUNTIME.sessions.connections()}
+    for sid in [s for s in _session_tokens if s not in live]:
+        del _session_tokens[sid]
 
 
 def snapshot_routing() -> tuple[dict[str, str], dict[str, Any]]:
@@ -142,19 +161,22 @@ def token_for_session(session_id: str | None) -> str | None:
     """The chat token bound to a fastmcp Context.session_id, if any."""
     if not session_id:
         return None
-    return _session_tokens.get(session_id)
+    return _session_tokens.get(session_id) or _request_tokens.get(session_id)
 
 
 def sessions_for_token(token: str) -> list[str]:
     """All Context.session_ids currently bound to *token* (usually one)."""
-    return [sid for sid, tok in _session_tokens.items() if tok == token]
+    return [
+        sid
+        for table in (_session_tokens, _request_tokens)
+        for sid, tok in table.items()
+        if tok == token
+    ]
 
 
 def _instance_for_session(session_id: str | None) -> str | None:
     """Resolve session_id -> token -> instance_id, if bound to a live instance."""
-    if not session_id:
-        return None
-    token = _session_tokens.get(session_id)
+    token = token_for_session(session_id)
     if token is None:
         return None
     instance_id = _token_instances.get(token)
@@ -373,7 +395,7 @@ async def call_nvim_tool(
     ctx = {
         "caller": "combiner",
         "session_id": sid,
-        "token": _session_tokens.get(sid or ""),
+        "token": token_for_session(sid),
     }
 
     if instance_id is None:  # every None path above raises; kept for the type

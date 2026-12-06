@@ -232,9 +232,9 @@ class CombinerPanel implements Component {
     private sessionOff(server: string): boolean {
         const filter = this.deps.getFilter()
         if (!filter) return false
-        if (filter.allow?.length) return !filter.allow.includes(server)
-        if (filter.deny?.length) return filter.deny.includes(server)
-        return false
+        // An allow list (even empty: every server off) minus any disables.
+        if (filter.allow && !filter.allow.includes(server)) return true
+        return filter.deny?.includes(server) ?? false
     }
 
     /** Expand rows into the visible list honoring the search query. An expanded

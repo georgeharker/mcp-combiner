@@ -455,20 +455,12 @@ def register_routes(
             ),
         }
 
-    def _apply_collection_body(
-        token: str, body: dict[str, Any], enable_server: object
-    ) -> str | None:
-        """Apply a filter POST's collection fields to chat *token*; an error
-        message when a field is malformed or names an unknown collection.
-
-        ``collections``: {name: true|false|null} — set each (null: follow the
-        combiner again); names not given are left alone. ``collection_on`` /
-        ``collection_off`` / ``collection_unset``: one name. ``enabled_servers``:
-        replaces the servers the chat turned on over its collections. A body
-        without these fields leaves the chat's collections untouched (a
-        supervisor re-asserting disabled_servers doesn't wipe them).
-        ``enable`` of a server the chat's collections hide turns it on here."""
-        ref = (True, token)
+    def _collection_changes(
+        body: dict[str, Any],
+    ) -> tuple[dict[str, bool | None], list[str] | None] | str:
+        """A filter POST's collection fields, validated: (changes, enabled
+        servers), or an error message when a field is malformed or names an
+        unknown collection. Nothing is written."""
         changes: dict[str, bool | None] = {}
         raw = body.get("collections")
         if raw is not None:
@@ -495,6 +487,26 @@ def register_routes(
             not isinstance(enabled, list) or not all(isinstance(v, str) for v in enabled)
         ):
             return "enabled_servers must be a list of server names"
+        return changes, enabled
+
+    def _apply_collection_body(
+        token: str,
+        body: dict[str, Any],
+        enable_server: object,
+        validated: tuple[dict[str, bool | None], list[str] | None],
+    ) -> None:
+        """Apply a filter POST's collection fields (validated by
+        _collection_changes) to chat *token*.
+
+        ``collections``: {name: true|false|null} — set each (null: follow the
+        combiner again); names not given are left alone. ``collection_on`` /
+        ``collection_off`` / ``collection_unset``: one name. ``enabled_servers``:
+        replaces the servers the chat turned on over its collections. A body
+        without these fields leaves the chat's collections untouched (a
+        supervisor re-asserting disabled_servers doesn't wipe them).
+        ``enable`` of a server the chat's collections hide turns it on here."""
+        ref = (True, token)
+        changes, enabled = validated
         for name, on in changes.items():
             RUNTIME.sessions.set_collection(ref, name, on)
         if enabled is not None:
@@ -509,7 +521,6 @@ def register_routes(
         disable = body.get("disable")
         if isinstance(disable, str):
             RUNTIME.sessions.set_forced(ref, disable, False)
-        return None
 
     @combiner.custom_route("/sessions/token/{token}/filter", methods=["GET", "POST", "DELETE"])
     async def manage_token_filter(request: Request) -> JSONResponse:
@@ -588,6 +599,18 @@ def register_routes(
                 new_sampling = sampling_policy.parse_sampling(body["sampling"])
             except ValueError as e:
                 return JSONResponse({"error": str(e)}, status_code=400)
+        # Likewise the server lists and the collection fields.
+        for key in ("allowed_servers", "disabled_servers"):
+            value = body.get(key)
+            if value is not None and (
+                not isinstance(value, list) or not all(isinstance(v, str) for v in value)
+            ):
+                return JSONResponse(
+                    {"error": f"{key} must be a list of server names"}, status_code=400
+                )
+        validated = _collection_changes(body)
+        if isinstance(validated, str):
+            return JSONResponse({"error": validated}, status_code=400)
 
         # Resolve to a disabled set using the same logic as manage_session_filter
         enable_server = body.get("enable")
@@ -628,9 +651,7 @@ def register_routes(
         if isinstance(body.get("show"), str):
             hidden.discard(body["show"])
         RUNTIME.sessions.set_hidden(RUNTIME.sessions.token_hidden_tools, token, hidden)
-        problem = _apply_collection_body(token, body, enable_server)
-        if problem is not None:
-            return JSONResponse({"error": problem}, status_code=400)
+        _apply_collection_body(token, body, enable_server, validated)
         # The chat's project sampling setting (its client walked the project
         # files): stored as sent, applied as the narrower of it and the root.
         if "sampling" in body:

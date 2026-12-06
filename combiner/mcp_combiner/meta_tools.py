@@ -990,6 +990,11 @@ def register_meta_tools(
         if new_cfg.project_files != config.project_files:
             config.project_files = new_cfg.project_files
             settings.append(f"projectFiles={list(new_cfg.project_files)}")
+        if new_cfg.collections != config.collections:
+            # Read per request (which chats see which servers): applied now,
+            # even when no server starts or stops because of it.
+            config.collections = new_cfg.collections
+            settings.append(f"collections={sorted(new_cfg.collections)}")
         if new_cfg.client_protocol != config.client_protocol:
             settings.append(
                 f"clientProtocol {new_cfg.client_protocol!r} needs a restart "
@@ -1000,6 +1005,9 @@ def register_meta_tools(
 
         if not (added or removed or changed):
             if settings:
+                from mcp_combiner import toolcache
+
+                toolcache.notify_tool_list_changed()
                 return "Config reloaded: " + "; ".join(settings)
             return "No config changes detected."
 

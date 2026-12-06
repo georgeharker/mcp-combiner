@@ -97,18 +97,19 @@ function serverOf(name: string): string {
 
 /** Apply the client-side allow/deny filter to a tool list (underscore-safe via
  *  prefix matching — see toolServerMatches). */
-function filterTools<T extends SearchableTool>(
+export function filterTools<T extends SearchableTool>(
     tools: T[],
     filter: { allow?: string[]; deny?: string[] } | undefined,
 ): T[] {
     if (!filter) return tools
-    if (filter.allow?.length) {
-        return tools.filter((t) => filter.allow!.some((e) => t.name.startsWith(`${e}_`)))
-    }
-    if (filter.deny?.length) {
-        return tools.filter((t) => !filter.deny!.some((e) => t.name.startsWith(`${e}_`)))
-    }
-    return tools
+    // An allow list (even empty: every server off) minus any disables.
+    const allow = filter.allow
+    const deny = filter.deny ?? []
+    return tools.filter(
+        (t) =>
+            (!allow || allow.some((e) => t.name.startsWith(`${e}_`))) &&
+            !deny.some((e) => t.name.startsWith(`${e}_`)),
+    )
 }
 
 /** Failures throw — pi marks the result as an error for the model. */

@@ -119,6 +119,27 @@ async def test_reload_applies_sampling_and_project_files(harness: dict[str, Any]
     assert harness["invalidated"]["count"] == 0  # no server changed
 
 
+async def test_reload_applies_a_collections_only_change(
+    harness: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collections change that starts or stops no server still applies (it
+    used to be dropped by the "no server changed" early return)."""
+    notified = {"count": 0}
+    monkeypatch.setattr(
+        toolcache_mod,
+        "notify_tool_list_changed",
+        lambda: notified.__setitem__("count", notified["count"] + 1),
+    )
+    path = harness["cfg_path"]
+    doc = json.loads(path.read_text())
+    doc["collections"] = {"work": {"enabled": True}}
+    path.write_text(json.dumps(doc))
+    result = await harness["reload"]()
+    assert "collections=" in result, result
+    assert set(harness["config"].collections) == {"work"}
+    assert notified["count"] == 1  # chats re-list (what they see may change)
+
+
 async def test_reload_reports_a_client_protocol_change_needs_a_restart(
     harness: dict[str, Any],
 ) -> None:

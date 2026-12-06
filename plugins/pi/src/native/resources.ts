@@ -64,9 +64,12 @@ export function filterInteractiveResources(
         resourceServer(r) === entry ||
         (r.name ?? "").startsWith(`${entry}_`) ||
         (r.name ?? "").startsWith(`${entry}-`)
-    if (filter.allow?.length) return interactive.filter((r) => filter.allow!.some((e) => matches(r, e)))
-    if (filter.deny?.length) return interactive.filter((r) => !filter.deny!.some((e) => matches(r, e)))
-    return interactive
+    // An allow list (even empty: every server off) minus any disables.
+    const allow = filter.allow
+    const deny = filter.deny ?? []
+    return interactive.filter(
+        (r) => (!allow || allow.some((e) => matches(r, e))) && !deny.some((e) => matches(r, e)),
+    )
 }
 
 function resolveResourceExposure(

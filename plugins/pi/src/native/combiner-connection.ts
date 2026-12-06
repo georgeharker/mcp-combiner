@@ -1151,7 +1151,8 @@ export class NativeCombinerConnection implements CombinerConnection {
         // An allow list plus disables (merged ladder layers): send the allow list
         // minus the disables, so the combiner's per-chat filter is the same set
         // the extension shows.
-        if (filter.allow?.length) body.allowed_servers = filter.allow.filter((s) => !deny.has(s))
+        // An empty allow list is "every server off", not "no filter".
+        if (filter.allow) body.allowed_servers = filter.allow.filter((s) => !deny.has(s))
         else if (deny.size) body.disabled_servers = [...deny]
         else return
         const res = await fetch(`${this.controlOrigin()}/sessions/token/${encodeURIComponent(token)}/filter`, {
