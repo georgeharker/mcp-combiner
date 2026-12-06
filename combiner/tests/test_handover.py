@@ -37,6 +37,7 @@ from mcp_combiner.ctl import _strip_flag_with_value
 from mcp_combiner.handover import HANDOVER_VERSION, load_handover, write_handover
 from mcp_combiner.isolated import REGISTRY, ParkedSession
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE, RUNTIME
+from mcp_combiner.sampling_policy import SamplingPolicy
 
 _SPEC = [
     {"name": "greet", "params": {"who": "string"}, "response_template": "Hello, {who}!"},
@@ -57,6 +58,7 @@ class TestRoundTrip:
         RUNTIME.sessions.set_collection((True, "tok-1"), "music", True)
         RUNTIME.sessions.set_collection((True, "tok-1"), "google", False)
         RUNTIME.sessions.set_forced((True, "tok-1"), "github", True)
+        RUNTIME.sessions.token_sampling["tok-1"] = SamplingPolicy(mode="no", context=False)
         REGISTRY.restore_parked(
             "svg-mcp",
             "tok-1",
@@ -84,6 +86,8 @@ class TestRoundTrip:
         assert RUNTIME.sessions.token_hidden_tools == {"tok-1": {"svg-mcp_add_*"}}
         assert RUNTIME.sessions.token_collections == {"tok-1": {"music": True, "google": False}}
         assert RUNTIME.sessions.token_forced == {"tok-1": {"github"}}
+        # The chat's project sampling setting survives (else the root's applies).
+        assert RUNTIME.sessions.token_sampling == {"tok-1": SamplingPolicy(mode="no")}
         parked = REGISTRY.pop_parked("svg-mcp", "tok-1")
         assert isinstance(parked, ParkedSession)
         assert parked.session_id == "sid-xyz"

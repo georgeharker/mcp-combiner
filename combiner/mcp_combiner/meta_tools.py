@@ -917,9 +917,11 @@ def register_meta_tools(
         (including a toggled ``disabled`` flag) are remounted. Servers that are
         byte-for-byte unchanged keep their existing connection untouched.
 
-        Reloads ``servers``, ``sharedServers``, ``externalServers``, and
-        ``oauth`` from disk by mutating the live config object in place, so all
-        holders (tool filter, health endpoint, meta-tools) see the new values.
+        Reloads ``servers``, ``sharedServers``, ``externalServers``, ``oauth``,
+        ``collections``, ``sampling`` and ``projectFiles`` from disk by mutating
+        the live config object in place, so all holders (tool filter, health
+        endpoint, meta-tools, the sampling gate) see the new values.
+        ``clientProtocol`` needs a restart; a change is reported.
 
         Returns:
             A summary of what changed.
@@ -978,7 +980,27 @@ def register_meta_tools(
                     if entry_name in refs:
                         changed.add(srv_name)
 
+        # Combiner-wide settings read per request: applied in place now.
+        # clientProtocol is wired into the protocol setup at startup, so a
+        # change there is reported, not half-applied.
+        settings: list[str] = []
+        if new_cfg.sampling != config.sampling:
+            config.sampling = new_cfg.sampling
+            settings.append(f"sampling={new_cfg.sampling.to_dict()}")
+        if new_cfg.project_files != config.project_files:
+            config.project_files = new_cfg.project_files
+            settings.append(f"projectFiles={list(new_cfg.project_files)}")
+        if new_cfg.client_protocol != config.client_protocol:
+            settings.append(
+                f"clientProtocol {new_cfg.client_protocol!r} needs a restart "
+                f"(mcp-combiner restart); still {config.client_protocol!r}"
+            )
+        if settings:
+            logger.info("reload_config: %s", "; ".join(settings))
+
         if not (added or removed or changed):
+            if settings:
+                return "Config reloaded: " + "; ".join(settings)
             return "No config changes detected."
 
         # 1) Tear down removed + changed servers while the OLD config is still
@@ -1032,6 +1054,7 @@ def register_meta_tools(
         ]
         if failed:
             parts.append(f"failed={failed}")
+        parts.extend(settings)
         summary = "Config reloaded: " + ", ".join(parts)
         logger.info(summary)
         return summary

@@ -103,6 +103,34 @@ async def test_no_changes(harness: dict[str, Any]) -> None:
     assert harness["invalidated"]["count"] == 0
 
 
+async def test_reload_applies_sampling_and_project_files(harness: dict[str, Any]) -> None:
+    """Root sampling and projectFiles changes apply on reload, alone too (a
+    sampling-only change used to report "No config changes" and stay old)."""
+    from mcp_combiner.sampling_policy import SamplingPolicy
+
+    path = harness["cfg_path"]
+    doc = json.loads(path.read_text())
+    doc.update({"sampling": {"mode": "no"}, "projectFiles": [".team.json"]})
+    path.write_text(json.dumps(doc))
+    result = await harness["reload"]()
+    assert "sampling=" in result and "projectFiles=" in result, result
+    assert harness["config"].sampling == SamplingPolicy(mode="no")
+    assert harness["config"].project_files == (".team.json",)
+    assert harness["invalidated"]["count"] == 0  # no server changed
+
+
+async def test_reload_reports_a_client_protocol_change_needs_a_restart(
+    harness: dict[str, Any],
+) -> None:
+    path = harness["cfg_path"]
+    doc = json.loads(path.read_text())
+    doc["clientProtocol"] = "stateless"
+    path.write_text(json.dumps(doc))
+    result = await harness["reload"]()
+    assert "needs a restart" in result, result
+    assert harness["config"].client_protocol == "auto"
+
+
 async def test_add_server(harness: dict[str, Any]) -> None:
     _write(
         harness["cfg_path"],

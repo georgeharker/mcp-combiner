@@ -83,6 +83,11 @@ async def write_handover(path: str) -> None:
         "token_enabled_servers": {
             token: sorted(servers) for token, servers in RUNTIME.sessions.token_forced.items()
         },
+        # Each chat's project sampling setting: without it a restart would fall
+        # back to the (possibly wider) root policy, and clients don't resend it.
+        "token_sampling": {
+            token: policy.to_dict() for token, policy in RUNTIME.sessions.token_sampling.items()
+        },
         "token_instances": token_instances,
         "instances": instances,
         "grants": RUNTIME.sessions.grants_snapshot(),
@@ -172,6 +177,19 @@ def load_handover(path: str) -> bool:
     for token, servers in dict(payload.get("token_enabled_servers", {})).items():
         for server in servers:
             RUNTIME.sessions.set_forced((True, str(token)), str(server), True)
+
+    from mcp_combiner.sampling_policy import parse_sampling
+
+    for token, policy in dict(payload.get("token_sampling", {})).items():
+        try:
+            RUNTIME.sessions.token_sampling[str(token)] = parse_sampling(policy)
+        except ValueError:
+            # Fail closed: a chat whose project setting can't be read again
+            # doesn't sample until its client sends it anew.
+            from mcp_combiner.sampling_policy import SamplingPolicy
+
+            logger.warning("handover: bad sampling setting for a chat; refusing its sampling")
+            RUNTIME.sessions.token_sampling[str(token)] = SamplingPolicy(mode="no")
 
     restored_grants = RUNTIME.sessions.restore_grants(payload.get("grants", {}))
     logger.info("handover: restored %d consent grant(s)", restored_grants)
