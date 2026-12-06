@@ -40,6 +40,7 @@ import {
 } from "@earendil-works/pi-mcp"
 import { handleElicitation, type ElicitResponse, type ElicitUi } from "../client/elicitation.js"
 import { DEFAULT_SAMPLING, handleSampling, type SamplingDeps, type SamplingSettings } from "../client/sampling.js"
+import { DEFAULT_PROJECT_FILES } from "../client/project-config.js"
 
 /** The tool a request is running for: a stateless-revision input request
  *  (sampling, say) is answered inside its call, so the dialog can name it. */
@@ -445,10 +446,13 @@ export class NativeCombinerConnection implements CombinerConnection {
         }
     }
 
-    /** Sampling settings (call before the first connect: they decide whether the
-     *  capability is declared, and whether with context). */
-    configureSampling(settings: SamplingSettings): void {
-        this.samplingSettings = settings
+    /** The chat's sampling policy, as the combiner reported it (the narrower of
+     *  its root policy and the project's): yes -> answer without asking, ask ->
+     *  confirm, no -> refuse (the combiner refuses first). *model* is the Pi
+     *  setting naming which model to sample with. */
+    setSamplingPolicy(policy: { mode: "yes" | "ask" | "no"; context: boolean }, model?: string): void {
+        const approval = policy.mode === "yes" ? "auto" : policy.mode === "no" ? "off" : "ask"
+        this.samplingSettings = { approval, context: policy.context, ...(model ? { model } : {}) }
     }
 
     /** The session's model access for sampling (called from session_start). */
@@ -456,10 +460,10 @@ export class NativeCombinerConnection implements CombinerConnection {
         this.samplingDeps = deps
     }
 
-    private samplingCapability(): Record<string, unknown> | undefined {
-        const s = this.samplingSettings
-        if (s.approval === "off") return undefined
-        return { ...(s.context ? { context: {} } : {}), tools: {} }
+    /** Always declared: the combiner's policy decides per chat whether a
+     *  request reaches us at all, and with context or not. */
+    private samplingCapability(): Record<string, unknown> {
+        return { context: {}, tools: {} }
     }
 
     private async answerSampling(raw: unknown, signal: AbortSignal): Promise<Record<string, unknown>> {
@@ -624,7 +628,7 @@ export class NativeCombinerConnection implements CombinerConnection {
                 capabilities: {
                     elicitation: {},
                     roots: { listChanged: true },
-                    ...(this.samplingCapability() ? { sampling: this.samplingCapability() } : {}),
+                    sampling: this.samplingCapability(),
                 },
                 roots: () => this.roots(),
                 // Widget holds keep a call in flight up to MCP_COMBINER_UI_HOLD_TIMEOUT
@@ -651,11 +655,9 @@ export class NativeCombinerConnection implements CombinerConnection {
                 },
             )
 
-            if (this.samplingCapability()) {
-                client.setRequestHandler("sampling/createMessage", (raw: unknown, { signal }: { signal: AbortSignal }) =>
-                    this.answerSampling(raw, signal),
-                )
-            }
+            client.setRequestHandler("sampling/createMessage", (raw: unknown, { signal }: { signal: AbortSignal }) =>
+                this.answerSampling(raw, signal),
+            )
 
             // pi-mcp's onNotification listeners receive the notification PARAMS directly
             // (not the raw envelope) — params shape for notifications/message is
@@ -999,6 +1001,55 @@ export class NativeCombinerConnection implements CombinerConnection {
     private controlHeaders(): Record<string, string> {
         const token = this.conn.bearerTokenEnv ? process.env[this.conn.bearerTokenEnv] : undefined
         return token ? { authorization: `Bearer ${token}` } : {}
+    }
+
+    /** The project file names the combiner asks clients to look for (its
+     *  "projectFiles"); the default when it can't say. */
+    async projectFiles(): Promise<string[]> {
+        try {
+            const res = await fetch(`${this.controlOrigin()}/sessions/project-config`, {
+                headers: this.controlHeaders(),
+            })
+            if (!res.ok) return [...DEFAULT_PROJECT_FILES]
+            const doc = (await res.json()) as { projectFiles?: unknown }
+            const names = doc.projectFiles
+            return Array.isArray(names) && names.length && names.every((n) => typeof n === "string")
+                ? (names as string[])
+                : [...DEFAULT_PROJECT_FILES]
+        } catch {
+            return [...DEFAULT_PROJECT_FILES]
+        }
+    }
+
+    /** Apply the chat's project settings on the combiner (per chat token): the
+     *  server filter, and the project's sampling setting (undefined clears it,
+     *  leaving the root policy). Takes the effective sampling policy the
+     *  combiner answers with. */
+    async applyProject(
+        filter: ServerFilter,
+        sampling: { mode: "yes" | "ask" | "no"; context: boolean } | undefined,
+        samplingModel?: string,
+    ): Promise<void> {
+        const token = this.effectiveToken()
+        if (!token) throw new Error("no grouping token set (session not started)")
+        const body: Record<string, unknown> = { sampling: sampling ?? null }
+        const deny = new Set(filter.deny ?? [])
+        if (filter.allow?.length) body.allowed_servers = filter.allow.filter((s) => !deny.has(s))
+        else if (deny.size) body.disabled_servers = [...deny]
+        const res = await fetch(`${this.controlOrigin()}/sessions/token/${encodeURIComponent(token)}/filter`, {
+            method: "POST",
+            headers: { "content-type": "application/json", ...this.controlHeaders() },
+            body: JSON.stringify(body),
+        })
+        if (!res.ok) throw new Error(`project settings apply failed: ${res.status} ${await res.text().catch(() => "")}`)
+        const doc = (await res.json().catch(() => ({}))) as { sampling?: { mode?: unknown; context?: unknown } }
+        const mode = doc.sampling?.mode
+        if (mode === "yes" || mode === "ask" || mode === "no") {
+            this.setSamplingPolicy({ mode, context: doc.sampling?.context === true }, samplingModel)
+        }
+        if (body.allowed_servers || body.disabled_servers) {
+            this.log("info", `session server filter applied (${body.allowed_servers ? "allow" : "deny"}-list)`)
+        }
     }
 
     async applyFilter(filter: ServerFilter): Promise<void> {

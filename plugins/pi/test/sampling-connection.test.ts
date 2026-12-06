@@ -1,11 +1,10 @@
 // The connection declares sampling per the settings and answers the combiner's
 // sampling/createMessage (here asked mid tools/call, as on the handshake),
 // naming the upstream from the combiner's _meta tag.
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import type { JsonRpcMessage } from "@earendil-works/pi-mcp"
 import { createInMemoryTransportPair, type InMemoryTransport } from "@earendil-works/pi-mcp/testing"
 import { NativeCombinerConnection } from "../src/native/combiner-connection.js"
-import type { SamplingSettings } from "../src/client/sampling.js"
 
 type Envelope = { id?: unknown; method?: string; params?: unknown; result?: unknown; error?: unknown }
 
@@ -59,11 +58,13 @@ class SamplingCombiner {
     }
 }
 
-function connection(combiner: SamplingCombiner, settings: SamplingSettings, asked: string[]): NativeCombinerConnection {
+type Policy = { mode: "yes" | "ask" | "no"; context: boolean }
+
+function connection(combiner: SamplingCombiner, policy: Policy, asked: string[]): NativeCombinerConnection {
     const conn = new NativeCombinerConnection({ baseUrl: "http://127.0.0.1:9741/mcp" }, () => undefined, {
         transportFactory: () => combiner.attach(),
     })
-    conn.configureSampling(settings)
+    conn.setSamplingPolicy(policy)
     conn.bindUi({ hasUI: false })
     conn.bindSampling({
         model: () => ({ provider: "anthropic", id: "claude-x" }),
@@ -88,27 +89,71 @@ describe("sampling over the connection", () => {
     it("is declared, answered, and names the upstream the combiner tagged", async () => {
         const combiner = new SamplingCombiner()
         const asked: string[] = []
-        const conn = connection(combiner, { approval: "ask", context: false }, asked)
+        const conn = connection(combiner, { mode: "ask", context: false }, asked)
         const answer = await sampled(conn)
-        expect(combiner.clientCapabilities.sampling).toEqual({ tools: {} })
+        // Always declared: the combiner's policy decides per chat.
+        expect(combiner.clientCapabilities.sampling).toEqual({ context: {}, tools: {} })
         expect(answer).toMatchObject({ role: "assistant", content: { type: "text", text: "hi!" } })
         expect(asked[0]).toBe("Sampling request from 'cribsheet'")
         await conn.reset("test end")
     })
 
-    it("declares context only when allowed", async () => {
+    it("yes: answered without a dialog", async () => {
         const combiner = new SamplingCombiner()
-        const conn = connection(combiner, { approval: "auto", context: true }, [])
-        await sampled(conn)
-        expect(combiner.clientCapabilities.sampling).toEqual({ context: {}, tools: {} })
+        const asked: string[] = []
+        const conn = connection(combiner, { mode: "yes", context: false }, asked)
+        const answer = await sampled(conn)
+        expect(answer).toMatchObject({ role: "assistant" })
+        expect(asked).toEqual([])
         await conn.reset("test end")
     })
 
-    it("off: not declared", async () => {
+    it("no: refused by the client too (the combiner refuses first)", async () => {
         const combiner = new SamplingCombiner()
-        const conn = connection(combiner, { approval: "off", context: false }, [])
-        await conn.callTool("cribsheet_note_read", {}).catch(() => undefined)
-        expect(combiner.clientCapabilities.sampling).toBeUndefined()
+        const asked: string[] = []
+        const conn = connection(combiner, { mode: "no", context: false }, asked)
+        const answer = await sampled(conn)
+        expect(JSON.stringify(answer)).toContain("turned off")
+        expect(asked).toEqual([])
         await conn.reset("test end")
+    })
+})
+
+describe("applyProject", () => {
+    afterEach(() => vi.unstubAllGlobals())
+
+    it("sends the project's servers and sampling, and follows the effective policy", async () => {
+        const sent: Record<string, unknown>[] = []
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (_url: string, init: { body: string }) => {
+                sent.push(JSON.parse(init.body))
+                return new Response(JSON.stringify({ sampling: { mode: "no", context: false } }), { status: 200 })
+            }),
+        )
+        const combiner = new SamplingCombiner()
+        const asked: string[] = []
+        const conn = connection(combiner, { mode: "yes", context: false }, asked)
+        await conn.applyProject({ deny: ["jina"] }, { mode: "no", context: false })
+        expect(sent).toEqual([{ sampling: { mode: "no", context: false }, disabled_servers: ["jina"] }])
+        // The effective "no" now governs the client side as well.
+        vi.unstubAllGlobals()
+        const answer = await sampled(conn)
+        expect(JSON.stringify(answer)).toContain("turned off")
+        await conn.reset("test end")
+    })
+
+    it("no project sampling clears it (null), keeping the root", async () => {
+        const sent: Record<string, unknown>[] = []
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (_url: string, init: { body: string }) => {
+                sent.push(JSON.parse(init.body))
+                return new Response(JSON.stringify({ sampling: { mode: "ask", context: false } }), { status: 200 })
+            }),
+        )
+        const conn = connection(new SamplingCombiner(), { mode: "ask", context: false }, [])
+        await conn.applyProject({}, undefined)
+        expect(sent).toEqual([{ sampling: null }])
     })
 })

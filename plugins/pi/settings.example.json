@@ -6,9 +6,5 @@
   "exposeResources": true,
   "prompts": true,
   "notify": true,
-  "warnLargeDirectExposure": true,
-  "sampling": {
-    "approval": "ask",
-    "context": false
-  }
+  "warnLargeDirectExposure": true
 }

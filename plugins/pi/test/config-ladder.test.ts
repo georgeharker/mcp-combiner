@@ -18,35 +18,21 @@ function layers(...entries: Record<string, unknown>[]): string[] {
 }
 
 describe("ladder layers inherit", () => {
-    it("a project layer that only disables keeps the user layer's settings", () => {
+    it("a project layer inherits the connection it doesn't set", () => {
         const ladder = readLadderFrom(
-            layers(
-                {
-                    url: `${ORIGIN}/mcp`,
-                    protocol: "stateless",
-                    combiner: { directTools: ["combiner__status"], servers: { deny: ["jina"] } },
-                },
-                { combiner: { servers: { deny: ["github"] } } },
-            ),
+            layers({ url: `${ORIGIN}/mcp`, protocol: "stateless", bearerTokenEnv: "TOK" }, { protocol: "stateful" }),
             ORIGIN,
         )
-        expect(ladder.entry.url).toBe(`${ORIGIN}/mcp`)
-        expect(ladder.entry.protocol).toBe("stateless")
-        expect(ladder.entry.combiner?.directTools).toEqual(["combiner__status"])
-        // Deny lists add up: a layer can only switch more servers off.
-        expect(ladder.entry.combiner?.servers?.deny).toEqual(["jina", "github"])
+        expect(ladder.entry).toEqual({ url: `${ORIGIN}/mcp`, protocol: "stateful", bearerTokenEnv: "TOK" })
         expect(ladder.conflicts).toEqual([])
     })
 
-    it("an allow list replaces the inherited one; disables still add up", () => {
+    it("a combiner block is not read (per-project settings live in .mcp-combiner.json)", () => {
         const ladder = readLadderFrom(
-            layers(
-                { url: `${ORIGIN}/mcp`, combiner: { servers: { allow: ["github", "todoist", "jina"] } } },
-                { combiner: { servers: { allow: ["github", "todoist"], deny: ["todoist"] } } },
-            ),
+            layers({ url: `${ORIGIN}/mcp`, combiner: { servers: { deny: ["jina"] } } }),
             ORIGIN,
         )
-        expect(ladder.entry.combiner?.servers).toEqual({ allow: ["github", "todoist"], deny: ["todoist"] })
+        expect(ladder.entry).toEqual({ url: `${ORIGIN}/mcp` })
     })
 
     it("a later layer naming a different combiner is ignored and reported", () => {
@@ -68,9 +54,8 @@ describe("ladder layers inherit", () => {
     })
 
     it("the first layer to name a combiner sets it", () => {
-        const ladder = readLadderFrom(layers({ combiner: { prompts: false } }, { url: `${ORIGIN}/mcp` }), ORIGIN)
+        const ladder = readLadderFrom(layers({ protocol: "auto" }, { url: `${ORIGIN}/mcp` }), ORIGIN)
         expect(ladder.entry.url).toBe(`${ORIGIN}/mcp`)
-        expect(ladder.entry.combiner?.prompts).toBe(false)
         expect(ladder.conflicts).toEqual([])
     })
 })

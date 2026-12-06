@@ -19,19 +19,8 @@ import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { agentDir } from "./settings.js"
-import type { DirectToolsSpec } from "./tool-matching.js"
 
 export type ServerFilter = { allow?: string[]; deny?: string[] }
-
-export type CombinerBlock = {
-    servers?: ServerFilter
-    exposeResources?: boolean
-    prompts?: boolean
-    /** Direct tool promotion: glob allowlist over combined tool names (e.g.
-     *  ["combiner__status", "github_search_*"]), or "search" to register tools as
-     *  first-class Pi tools the first time mcp({search}) matches them. */
-    directTools?: string[] | "search"
-}
 
 /** Which MCP revision the extension speaks to the combiner: "auto" (default:
  *  both: the stateless 2026-07-28 revision when the combiner offers it, else
@@ -53,7 +42,6 @@ export type CombinerEntry = {
     bearerTokenEnv?: string
     /** The mcp.json entry's `protocol` (pi-mcp's shared config field). */
     protocol?: CombinerProtocol
-    combiner?: CombinerBlock
 }
 
 export type LadderResult = {
@@ -93,10 +81,6 @@ function isRecord(v: unknown): v is Record<string, unknown> {
     return typeof v === "object" && v !== null && !Array.isArray(v)
 }
 
-function stringArray(v: unknown): string[] | undefined {
-    return Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : undefined
-}
-
 /** Recognize "our" entry: explicit name, explicit marker, or url origin match. */
 export function isCombinerEntry(
     name: string,
@@ -134,32 +118,10 @@ function readOne(
         if (!isRecord(raw)) continue
         if (isCombinerEntry(name, raw, combinerOrigin)) {
             // A later layer (a later file, or a later entry in this one) overrides
-            // only what it sets and inherits the rest, like pi's own project
-            // entries: a project or worktree file can just switch servers off.
-            // Deny lists add up (a layer can only disable more); an allow list
-            // replaces the inherited one (it is a complete statement, and merging
-            // two would widen it).
+            // only what it sets and inherits the rest. The ladder carries only how
+            // to reach the combiner; per-project combiner settings live in the
+            // combiner's own project files (project-config.ts).
             const prev = entry ?? inherited
-            const block: CombinerBlock = { ...(prev?.combiner ?? {}) }
-            const rawBlock = isRecord(raw.combiner) ? raw.combiner : undefined
-            if (rawBlock) {
-                const serversBlock = isRecord(rawBlock.servers) ? rawBlock.servers : undefined
-                if (serversBlock) {
-                    const deny = stringArray(serversBlock.deny)
-                    const inheritedDeny = block.servers?.deny
-                    block.servers = {
-                        allow: stringArray(serversBlock.allow) ?? block.servers?.allow,
-                        deny: deny
-                            ? [...new Set([...(inheritedDeny ?? []), ...deny])]
-                            : inheritedDeny,
-                    }
-                }
-                if (typeof rawBlock.exposeResources === "boolean") block.exposeResources = rawBlock.exposeResources
-                if (typeof rawBlock.prompts === "boolean") block.prompts = rawBlock.prompts
-                if (rawBlock.directTools === "search") block.directTools = "search"
-                else if (stringArray(rawBlock.directTools)?.length)
-                    block.directTools = stringArray(rawBlock.directTools)
-            }
             // Which combiner to use is not a per-layer choice: a later layer that
             // names a different one is ignored (reported), never followed.
             let url = prev?.url
@@ -178,7 +140,6 @@ function readOne(
                         ? raw.bearerTokenEnv
                         : prev?.bearerTokenEnv,
                 protocol: asProtocol(raw.protocol) ?? prev?.protocol,
-                combiner: Object.keys(block).length ? block : prev?.combiner,
             }
         } else {
             others.push(name)
@@ -223,8 +184,6 @@ export type SessionConfig = {
     bearerTokenEnv: string | undefined
     /** Explicit token from the configured URL path (user override), if any. */
     urlToken: string | undefined
-    serverFilter: ServerFilter | undefined
-    directSpec: DirectToolsSpec | undefined
     /** The MCP revision to speak to the combiner (env > settings > mcp.json > auto). */
     protocol: CombinerProtocol
     entry: CombinerEntry
@@ -275,8 +234,6 @@ export function resolveSessionConfig(opts: ResolveSessionConfigOptions): Session
         baseUrl: stripUrlToken(url),
         bearerTokenEnv: ladder.entry.bearerTokenEnv,
         urlToken: urlTokenOf(url),
-        serverFilter: ladder.entry.combiner?.servers,
-        directSpec: ladder.entry.combiner?.directTools,
         protocol: opts.envProtocol ?? opts.settingsProtocol ?? ladder.entry.protocol ?? "auto",
         entry: ladder.entry,
         otherServers: ladder.otherServers,

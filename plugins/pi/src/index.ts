@@ -52,7 +52,8 @@ import { createMcpTool } from "./client/proxy-tool.js"
 import { openInBrowser } from "./client/widget-support.js"
 import { agentDir, loadSettings, settingsPath } from "./client/settings.js"
 import { transcriptOf, type SamplingDeps } from "./client/sampling.js"
-import { asProtocol, resolveSessionConfig, type SessionConfig } from "./client/config-ladder.js"
+import { asProtocol, resolveSessionConfig, type ServerFilter, type SessionConfig } from "./client/config-ladder.js"
+import { DEFAULT_PROJECT_FILES, readProjectConfig } from "./client/project-config.js"
 import {
     collectionCall,
     collectionsText,
@@ -178,6 +179,12 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
     // Factory-time resolution with process.cwd() is the pre-session default; every
     // session_start re-resolves with ctx.cwd and updates the holder in place.
     let sessionCfg: SessionConfig | undefined
+    // This chat's project settings for the combiner (.mcp-combiner.json & co.,
+    // walked up from the session folder at every session_start; design
+    // 01M94FE369TJT705K0TFEJJHRE): the server filter shown here and applied on
+    // the combiner per chat.
+    let projectFilter: ServerFilter | undefined
+    const directSpec = settings.directTools
     const envUrl = env("MCP_COMPANION_COMBINER_URL") ?? env("PI_MCP_COMBINER_URL")
     const connInputsFor = (cfg: SessionConfig) => ({
         baseUrl: cfg.baseUrl,
@@ -195,7 +202,6 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
             defaultUrl: defaultCombinerUrl(),
         })
         connection = new NativeCombinerConnection(connInputsFor(sessionCfg), clientLog)
-        connection.configureSampling(settings.sampling)
         if (combinerProcess) {
             const proc = combinerProcess
             const conn = connection
@@ -211,7 +217,7 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 connection,
                 toolName,
                 maxResultChars: settings.maxResultChars,
-                getServerFilter: () => sessionCfg?.serverFilter,
+                getServerFilter: () => projectFilter,
             }),
         )
         // Per-tool surface + interactive read_*. The FIRST registration runs at
@@ -223,8 +229,8 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
             // Getters, not snapshots: worktrees / project switches re-resolve
             // sessionCfg per session_start, and a load-time value would apply the
             // wrong allow/deny set and directTools spec to later sessions.
-            directSpec: () => sessionCfg?.directSpec,
-            serverFilter: () => sessionCfg?.serverFilter,
+            directSpec: () => directSpec,
+            serverFilter: () => projectFilter,
             exposeResources: settings.exposeResources !== false,
             uiAutoOpen: settings.uiAutoOpen !== false,
             warnLargeDirectExposure: settings.warnLargeDirectExposure,
@@ -371,7 +377,7 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 uiNotify = notify && ctx.hasUI && ctxUi?.notify ? (m, l) => ctxUi?.notify?.(m, l) : undefined
                 uiCtx = ctxUi
                 conn.bindUi({ hasUI: ctx.hasUI && Boolean(ctxUi?.select && ctxUi?.input), ui: ctxUi })
-                conn.bindSampling(samplingDepsFor(ctx, ctxUi, settings.sampling.model, clientLog))
+                conn.bindSampling(samplingDepsFor(ctx, ctxUi, settings.samplingModel, clientLog))
                 // Per-session config re-resolution: worktrees and project switches read
                 // THEIR project layers (.mcp.json / .pi/mcp.json); a changed URL rebinds.
                 sessionCfg = resolveSessionConfig({
@@ -390,15 +396,28 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 // would fail with "no grouping token set"). Subsequent re-syncs ride
                 // resyncAll via onToolsChanged.
                 nativeSurface?.run()
-                // Per-project exposure: pending filters apply server-side before first connect.
-                const filter = sessionCfg.serverFilter
-                if (filter) {
-                    void conn
-                        .applyFilter(filter)
-                        .catch((e) =>
-                            clientLog("warn", `filter apply failed: ${e instanceof Error ? e.message : String(e)}`),
-                        )
+                // Per-project settings: walk up for the combiner's project files and
+                // apply them per chat (servers + sampling) before the first connect.
+                // Read with the default names now (the tool surface needs the filter
+                // at once), then again if the combiner names other files.
+                const cwd = ctx.cwd
+                const applyProjectFiles = (names: string[]) => {
+                    const project = readProjectConfig(cwd, names, "pi")
+                    for (const w of project.warnings) clientLog("warn", `project config: ${w}`)
+                    projectFilter =
+                        project.only || project.disable.length
+                            ? { allow: project.only, deny: project.disable }
+                            : undefined
+                    return conn.applyProject(projectFilter ?? {}, project.sampling, settings.samplingModel)
                 }
+                void applyProjectFiles(DEFAULT_PROJECT_FILES)
+                    .then(async () => {
+                        const names = await conn.projectFiles()
+                        if (names.join("\0") !== DEFAULT_PROJECT_FILES.join("\0")) await applyProjectFiles(names)
+                    })
+                    .catch((e) =>
+                        clientLog("warn", `project settings apply failed: ${e instanceof Error ? e.message : String(e)}`),
+                    )
                 for (const conflict of sessionCfg.conflicts) clientLog("warn", `mcp.json ladder: ${conflict}`)
                 if (sessionCfg.otherServers.length && !adapterPackageInstalled()) {
                     clientLog(
@@ -414,7 +433,7 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                     settings.lazy === "eager" ||
                     settings.prompts ||
                     settings.exposeResources ||
-                    Array.isArray(sessionCfg.directSpec)
+                    Array.isArray(directSpec)
                 ) {
                     void conn
                         .ensureConnected()
@@ -573,7 +592,7 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                         connection,
                         toolName,
                         getToken: () => connection.sessionToken,
-                        getFilter: () => sessionCfg?.serverFilter,
+                        getFilter: () => projectFilter,
                         notify: (m, l) => ctxUi?.notify?.(m, l),
                     },
                     ctxUi,

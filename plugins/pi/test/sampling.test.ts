@@ -208,19 +208,19 @@ describe("settings", () => {
         return path
     }
 
-    it("defaults to ask, no context", () => {
-        delete process.env.PI_MCP_COMBINER_SAMPLING
-        delete process.env.PI_MCP_COMBINER_SAMPLING_CONTEXT
-        expect(loadSettings(file({})).sampling).toEqual({ approval: "ask", context: false })
+    it("only the sampling model is a Pi setting (the policy is the combiner's)", () => {
+        delete process.env.PI_MCP_COMBINER_SAMPLING_MODEL
+        const path = file({ samplingModel: "openai/gpt-x", sampling: { approval: "auto" } })
+        const settings = loadSettings(path) as unknown as Record<string, unknown>
+        expect(settings.samplingModel).toBe("openai/gpt-x")
+        expect(settings.sampling).toBeUndefined()
+        process.env.PI_MCP_COMBINER_SAMPLING_MODEL = "anthropic/claude-y"
+        expect(loadSettings(path).samplingModel).toBe("anthropic/claude-y")
     })
 
-    it("reads the file, and env wins", () => {
-        const path = file({ sampling: { approval: "auto", context: true, model: "openai/gpt-x" } })
-        delete process.env.PI_MCP_COMBINER_SAMPLING
-        delete process.env.PI_MCP_COMBINER_SAMPLING_CONTEXT
-        expect(loadSettings(path).sampling).toEqual({ approval: "auto", context: true, model: "openai/gpt-x" })
-        process.env.PI_MCP_COMBINER_SAMPLING = "off"
-        process.env.PI_MCP_COMBINER_SAMPLING_CONTEXT = "0"
-        expect(loadSettings(path).sampling).toMatchObject({ approval: "off", context: false })
+    it("directTools is a Pi setting", () => {
+        expect(loadSettings(file({ directTools: ["combiner__status"] })).directTools).toEqual(["combiner__status"])
+        expect(loadSettings(file({ directTools: "search" })).directTools).toBe("search")
+        expect(loadSettings(file({ directTools: [1] })).directTools).toBeUndefined()
     })
 })

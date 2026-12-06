@@ -102,7 +102,7 @@ router, `read_<resource>` tools, `/<server>__<prompt>` slash commands, a footer 
 - **Pi ≥ 1.0** with its bundled `@earendil-works/pi-mcp` (resolved in-tree at
   `^1.2.0`) — the transport is Pi's own MCP client library.
 
-## Configuration — three layers
+## Configuration — four layers
 
 ### 1. Pi settings file — `$PI_CODING_AGENT_DIR/extensions/mcp-combiner.json`
 
@@ -121,70 +121,71 @@ Pi-side knobs (see [`settings.example.json`](./settings.example.json)):
 | `mcpFooterKey`    | `"mcp"`  | The `ctx.ui.setStatus` key the footer publishes under (the slot oh-my-posh-style footers aggregate).      |
 | `url`             | —        | Explicit combiner URL. Env wins.                                                                          |
 | `notify`          | `true`   | Surface lifecycle messages via the Pi UI.                                                                 |
-| `sampling`        | `{"approval": "ask", "context": false}` | Answering servers' sampling requests; see [Sampling](#sampling). |
+| `directTools`     | —        | Tools declared `direct`: a glob allowlist over combined tool names (`["combiner__status", "github_search_*"]`) or `"search"`; see below. |
+| `samplingModel`   | —        | `provider/id` to answer sampling requests with (default: the session's model); see [Sampling](#sampling). |
 
-### 2. Shared MCP config ladder — read-only
+Only Pi plugin behaviour lives here. How a chat uses the combiner (servers off or on,
+sampling) is the combiner's: its `servers.json`, narrowed per project by
+[project files](#2-project-files--mcp-combinerjson).
 
-The extension **reads** the standard MCP files (same ladder as pi-mcp-adapter):
-`~/.config/mcp/mcp.json` → `~/.agents/mcp.json` → `~/.agents/mcp/mcp.json` →
-`<agent dir>/mcp.json` → `.mcp.json` → `.pi/mcp.json` (project). It **never writes
-them**.
-
-Layers inherit, like pi's own project entries: a later layer's `mcp-combiner`
-entry overrides only what it sets and keeps the rest, so a project file can just
-switch servers off:
-
-- `servers.deny` lists **add up** across layers (a layer can only disable more);
-  an `allow` list **replaces** the inherited one. With both, a server must be
-  allowed and not denied.
-- **Which combiner** is not a per-layer choice: the first layer to set `url` wins,
-  and a later layer naming a different combiner is ignored with a warning (the same
-  combiner with another token in the path is fine).
-
-The recognized `mcp-combiner` entry carries connection + per-project exposure:
-
-```jsonc
-{
-  "mcpServers": {
-    "mcp-combiner": {
-      "url": "http://127.0.0.1:9741/mcp",
-      "auth": "bearer",
-      "bearerTokenEnv": "MCP_COMBINER_AUTH_TOKEN",
-      "combiner": {
-        // extension-specific, ignored by other readers
-        "servers": { "allow": ["github", "svg-mcp"] }, // or "deny": [...]
-        "exposeResources": true,
-        "prompts": true,
-        "directTools": ["combiner__status", "github_search_*"], // or "search"
-      },
-    },
-  },
-}
-```
-
-- **`servers.allow/deny`** — per-project exposure, enforced _at the combiner_ for this
-  chat's token (sees through scripting too) and mirrored client-side. Each pi session,
-  subagents included, has its own token, so concurrent agents never change each
-  other's filter, and the combiner's own `servers.json` is untouched.
-- **`directTools`** — an allowlist (globs) of tools to declare `direct` (verbatim,
+- **`directTools`**: an allowlist (globs) of tools to declare `direct` (verbatim,
   in every request) instead of `codemode` (reachable from scripts and pi's
-  `tool_search`). `"search"` degrades to all-codemode — pi's own discovery replaces
+  `tool_search`). `"search"` degrades to all-codemode; pi's own discovery replaces
   the old search-promote. A >50-entry allowlist warns; `true` is deliberately not
   offered (context cost: every direct schema rides in every request).
-- **Codemode activation (pi 1.0.x quirk)** — pi does NOT auto-activate the codemode
+- **Codemode activation (pi 1.0.x quirk)**: pi does NOT auto-activate the codemode
   tool for extension-registered tools (only for its own connected MCP servers), so
   `codemode`-exposed combiner tools are unreachable from scripts until you add
   `"defaultTools": ["+codemode"]` to your pi settings.json. That setting applies at a
   **fresh session's** creation (resumed sessions keep their recorded tool set). If you
   don't use codemode, combiner tools outside `directTools` stay callable via the `mcp`
   discovery/router tool.
-- Project layers are read against the **session cwd** — worktree subagents and
-  project switches get their own `.pi/mcp.json`. Commit the `combiner` block if you
-  want worktree agents to honour it.
-- URL precedence: `MCP_COMPANION_COMBINER_URL` (host-owned) → `PI_MCP_COMBINER_URL` →
-  settings `url` → ladder entry `url` → `host:port/mcp`.
 
-### 3. Environment — `PI_MCP_COMBINER_*`
+### 2. Project files — `.mcp-combiner.json`
+
+A chat's project settings for the combiner live in the combiner's own project files,
+found walking up from the session's folder (worktree subagents included) and merged
+outermost first. The combiner's `servers.json` names the files (`"projectFiles"`,
+default `[".mcp-combiner.json"]`), so harness files (`.mcp.json`, `.pi/mcp.json`) are
+never read for this. Shaped like `servers.json`:
+
+```jsonc
+{
+  "servers": { "jina": { "disabled": true } },   // disables add up across layers
+  "onlyServers": ["github", "cribsheet"],         // allow list: replaces an inherited one
+  "sampling": "no",                               // yes | ask | no, or {"mode", "context"}
+  "clients": { "pi": { "sampling": "ask" } }      // per-client overrides, applied after
+}
+```
+
+A project can only **narrow**: disables add up, sampling only goes `yes` → `ask` →
+`no` and context only on → off. The extension sends the result on the per-chat
+filter call (`/sessions/token/<chat token>/filter`), where the combiner enforces it
+for this chat only and narrows it again by its own root policy. Each pi session,
+subagents included, has its own token, so concurrent agents never change each
+other's settings, and the combiner's `servers.json` is untouched. Full server
+definitions in a project file (extra upstreams per project) aren't supported yet and
+are reported. A `.mcp-companion.json` (the old Neovim name) is still read, with a
+warning to rename it.
+
+### 3. Shared MCP config ladder — read-only, connection only
+
+To reach the combiner the extension **reads** the standard MCP files (same ladder as
+pi-mcp-adapter): `~/.config/mcp/mcp.json` → `~/.agents/mcp.json` →
+`~/.agents/mcp/mcp.json` → `<agent dir>/mcp.json` → `.mcp.json` → `.pi/mcp.json`. It
+**never writes them**, and takes only the `mcp-combiner` entry's standard fields:
+
+```jsonc
+"mcp-combiner": { "url": "http://127.0.0.1:9741/mcp", "auth": "bearer", "bearerTokenEnv": "MCP_COMBINER_AUTH_TOKEN", "protocol": "auto" }
+```
+
+A later layer overrides only what it sets. **Which combiner** is not a per-layer
+choice: the first layer to set `url` wins, and a later layer naming a different
+combiner is ignored with a warning (the same combiner with another token in the path
+is fine). URL precedence: `MCP_COMPANION_COMBINER_URL` (host-owned) →
+`PI_MCP_COMBINER_URL` → settings `url` → ladder entry `url` → `host:port/mcp`.
+
+### 4. Environment — `PI_MCP_COMBINER_*`
 
 | Variable                                        | Default           | Effect                                                             |
 | ----------------------------------------------- | ----------------- | ------------------------------------------------------------------ |
@@ -202,8 +203,6 @@ The recognized `mcp-combiner` entry carries connection + per-project exposure:
 | `PI_MCP_COMBINER_MANAGE`                        | `true`            | `false` → don't launch (combiner runs elsewhere).                  |
 | `PI_MCP_COMBINER_INSTRUCTIONS`                  | `true`            | `false` → skip the system-prompt directive.                        |
 | `PI_MCP_COMBINER_NOTIFY`                        | `true`            | `false` → don't surface messages via the Pi UI.                    |
-| `PI_MCP_COMBINER_SAMPLING`                      | _(settings)_      | `ask` / `auto` / `off`: sampling approval.                         |
-| `PI_MCP_COMBINER_SAMPLING_CONTEXT`              | _(settings)_      | `1` / `0`: whether `includeContext` may add the conversation.      |
 | `PI_MCP_COMBINER_SAMPLING_MODEL`                | _(settings)_      | `provider/id` to sample with (default: the session's model).       |
 | `SHAREDSERVER_BIN` / `SHAREDSERVER_LOCKDIR`     | _(auto)_          | `sharedserver` binary / lock dir.                                  |
 
@@ -305,28 +304,27 @@ handshake. The combiner offers 2026 unless its config says
 A server can ask the client's model to generate a reply (`sampling/createMessage`:
 messages, a system prompt, `maxTokens`, and optionally tools the model may call).
 The extension answers it with Pi's model registry, i.e. your configured providers
-and credentials, on both protocol revisions. Settings (`"sampling"` in
-`mcp-combiner.json`, or the env variables above):
+and credentials, on both protocol revisions.
 
-```jsonc
-{
-  "sampling": {
-    "approval": "ask", // "ask": confirm the request, then the reply before it is sent;
-                       // "auto": no dialogs (logged); "off": sampling isn't offered
-    "context": false,  // true: a request with includeContext "thisServer"/"allServers"
-                       // gets the recent conversation (text only) in its system prompt
-    "model": "anthropic/claude-sonnet-4-5" // optional; default: the session's model
-  }
-}
-```
+**Whether** sampling happens is the combiner's policy, not a Pi setting: top-level
+`"sampling"` in its `servers.json` (`"yes"`, `"ask"` (default) or `"no"`, or
+`{"mode": ..., "context": false}`), narrowed per project by
+[project files](#2-project-files--mcp-combinerjson). The combiner refuses a `"no"`
+before the extension hears of it, and cuts `includeContext` unless context is
+allowed. For this chat, the extension then:
 
-The dialog names who is asking: the upstream server on the handshake revision (the
+- `yes`: answers without a dialog (logged);
+- `ask`: confirms the request, then the reply before it is sent;
+- with context allowed and asked for: adds the recent conversation (text only) to
+  the system prompt.
+
+The model is `samplingModel` from the Pi settings file, or the session's model. The
+dialog names who is asking: the upstream server on the handshake revision (the
 combiner tags it), or the tool call the request arrived in on 2026-07-28 (whose wire
 format has no room for the tag). `modelPreferences` hints are advisory and not
 followed: a server doesn't choose what you pay for. Tool-enabled sampling is
 supported: the model's tool calls go back to the server, which runs them and asks
-again. `approval` and `context` decide the declared capability, so they take effect
-at the next connect.
+again.
 
 ## Chat identity
 

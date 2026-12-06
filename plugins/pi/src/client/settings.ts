@@ -9,7 +9,7 @@
 
 import { existsSync, readFileSync } from "node:fs"
 import { asProtocol, type CombinerProtocol } from "./config-ladder.js"
-import { asSamplingApproval, DEFAULT_SAMPLING, type SamplingSettings } from "./sampling.js"
+import type { DirectToolsSpec } from "./tool-matching.js"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -61,13 +61,15 @@ export type CombinerSettings = {
      *  via `read`). Env PI_MCP_COMBINER_MAX_RESULT_CHARS wins. Default 16 KiB — was a
      *  mid-JSON hard cut with no recovery story. */
     maxResultChars: number
-    /** Answering servers' sampling requests (a completion on the session's model):
-     *  `approval` "ask" (default: confirm the request and the reply), "auto" (no
-     *  dialogs) or "off" (not offered); `context` lets "includeContext" add the
-     *  recent conversation (default false); `model` "provider/id" (default: the
-     *  session's model). Env PI_MCP_COMBINER_SAMPLING / _SAMPLING_CONTEXT /
-     *  _SAMPLING_MODEL win. */
-    sampling: SamplingSettings
+    /** The model to answer servers' sampling requests with, "provider/id"
+     *  (default: the session's model). Whether sampling is allowed at all, asked
+     *  about, or given context is the combiner's policy (servers.json "sampling",
+     *  narrowed per project), not a Pi setting. Env PI_MCP_COMBINER_SAMPLING_MODEL wins. */
+    samplingModel?: string
+    /** Direct tool promotion: glob allowlist over combined tool names (e.g.
+     *  ["combiner__status", "github_search_*"]) declared `direct`, or "search" to
+     *  promote tools the first time mcp({search}) matches them. */
+    directTools?: DirectToolsSpec
 }
 
 export const DEFAULT_SETTINGS: CombinerSettings = {
@@ -82,7 +84,6 @@ export const DEFAULT_SETTINGS: CombinerSettings = {
     warnLargeDirectExposure: true,
     notify: true,
     maxResultChars: 16 * 1024,
-    sampling: DEFAULT_SAMPLING,
 }
 
 /** Pi's agent dir: `$PI_CODING_AGENT_DIR` when set, else the first existing of the
@@ -103,7 +104,7 @@ export function settingsPath(): string {
 /** Load + validate the settings file; missing file or bad shape → defaults.
  *  Unknown keys are ignored (forward compat). */
 export function loadSettings(path = settingsPath()): CombinerSettings {
-    const out: CombinerSettings = { ...DEFAULT_SETTINGS, sampling: { ...DEFAULT_SAMPLING } }
+    const out: CombinerSettings = { ...DEFAULT_SETTINGS }
     if (!existsSync(path)) return withSamplingEnv(out)
     let doc: unknown
     try {
@@ -135,27 +136,18 @@ export function loadSettings(path = settingsPath()): CombinerSettings {
     // Env wins over the file (same precedence as PI_MCP_COMBINER_TOOL_NAME in index.ts).
     const envChars = Number(process.env.PI_MCP_COMBINER_MAX_RESULT_CHARS)
     if (Number.isFinite(envChars) && envChars > 0) out.maxResultChars = clampResultChars(envChars)
-    const sampling = d.sampling
-    if (typeof sampling === "object" && sampling !== null && !Array.isArray(sampling)) {
-        const s = sampling as Record<string, unknown>
-        const approval = asSamplingApproval(s.approval)
-        if (approval) out.sampling.approval = approval
-        if (typeof s.context === "boolean") out.sampling.context = s.context
-        if (typeof s.model === "string" && s.model.includes("/")) out.sampling.model = s.model.trim()
+    if (typeof d.samplingModel === "string" && d.samplingModel.includes("/")) out.samplingModel = d.samplingModel.trim()
+    if (d.directTools === "search") out.directTools = "search"
+    else if (Array.isArray(d.directTools) && d.directTools.length && d.directTools.every((t) => typeof t === "string")) {
+        out.directTools = d.directTools as string[]
     }
     return withSamplingEnv(out)
 }
 
-/** PI_MCP_COMBINER_SAMPLING (ask|auto|off), _SAMPLING_CONTEXT (1/0, true/false)
- *  and _SAMPLING_MODEL (provider/id) over the file. */
+/** PI_MCP_COMBINER_SAMPLING_MODEL (provider/id) over the file. */
 function withSamplingEnv(out: CombinerSettings): CombinerSettings {
-    const approval = asSamplingApproval(process.env.PI_MCP_COMBINER_SAMPLING?.trim().toLowerCase())
-    if (approval) out.sampling.approval = approval
-    const context = process.env.PI_MCP_COMBINER_SAMPLING_CONTEXT?.trim().toLowerCase()
-    if (context === "1" || context === "true") out.sampling.context = true
-    else if (context === "0" || context === "false") out.sampling.context = false
     const model = process.env.PI_MCP_COMBINER_SAMPLING_MODEL?.trim()
-    if (model && model.includes("/")) out.sampling.model = model
+    if (model && model.includes("/")) out.samplingModel = model
     return out
 }
 
