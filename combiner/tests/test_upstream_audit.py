@@ -14,13 +14,15 @@ import pytest
 from conftest import ProcFactory, mockserver_argv
 from fakes import content_text
 from fastmcp import Client
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
+from mcp_combiner.era import CLIENT_PROTOCOL_ENV
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 
 pytestmark = pytest.mark.e2e
 
 
-async def _combiner(procs: ProcFactory, tmp_path: Path) -> Any:
+async def _combiner(procs: ProcFactory, tmp_path: Path, *, offer_2026: bool = False) -> Any:
     argv = mockserver_argv("mockup", "stdio") + ["--era-asks"]
     config = tmp_path / "servers.json"
     config.write_text(
@@ -29,7 +31,9 @@ async def _combiner(procs: ProcFactory, tmp_path: Path) -> Any:
         )
     )
     combiner = await procs.start_combiner(
-        config, extra_args=["--log-file", str(tmp_path / "combiner.log")]
+        config,
+        extra_args=["--log-file", str(tmp_path / "combiner.log")],
+        env={CLIENT_PROTOCOL_ENV: "auto"} if offer_2026 else None,
     )
     await combiner.wait_server_state("mockup", ("ready",), timeout=60.0)
     return combiner
@@ -39,13 +43,21 @@ async def _observed(c: Client[Any]) -> dict[str, Any]:
     return dict(json.loads(content_text(await c.call_tool("mockup_mock__observed", {}))))
 
 
-def _chat(combiner: Any, name: str, **kw: Any) -> Client[Any]:
-    return Client(f"{combiner.mcp_url}/chat-audit-{name}", mode=CLIENT_CONNECT_MODE, **kw)
+def _chat(combiner: Any, name: str, *, modern: bool = False, **kw: Any) -> Client[Any]:
+    mode = {} if modern else {"mode": CLIENT_CONNECT_MODE}  # default "auto": 2026
+    return Client(f"{combiner.mcp_url}/chat-audit-{name}", **mode, **kw)
 
 
-async def test_a_cancelled_call_is_cancelled_upstream(procs: ProcFactory, tmp_path: Path) -> None:
-    combiner = await _combiner(procs, tmp_path)
-    async with _chat(combiner, "cancel") as c:
+@pytest.mark.parametrize("modern", [False, True], ids=["handshake", "2026"])
+async def test_a_cancelled_call_is_cancelled_upstream(
+    procs: ProcFactory, tmp_path: Path, modern: bool
+) -> None:
+    """A client's cancel reaches the upstream, on both revisions. On 2026 the
+    upstream call runs as its own (held) task; the client's cancel must cancel
+    it, not leave it running until the hold expires."""
+    combiner = await _combiner(procs, tmp_path, offer_2026=modern)
+    async with _chat(combiner, "cancel", modern=modern) as c:
+        assert (c.protocol_version in MODERN_PROTOCOL_VERSIONS) == modern
         # Open the chat's upstream first: it is per-chat (isolate), so the first
         # call spawns the mock. On a slow runner that alone outlasts the 0.5 s
         # timeout below, which then fires before the call reaches the mock and

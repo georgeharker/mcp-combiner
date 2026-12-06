@@ -180,6 +180,14 @@ async def _await_outcome(held: HeldCall) -> Any:
     next_ask = asyncio.ensure_future(held.asks.get())
     try:
         done, _ = await asyncio.wait({task, next_ask}, return_when=asyncio.FIRST_COMPLETED)
+    except asyncio.CancelledError:
+        # The client cancelled its request (or went away) while the upstream
+        # call was running: cancel that too, and forget the held call. Only
+        # this wait is ever cancelled -- a question returns instead -- so this
+        # is never a call the client still means to answer.
+        task.cancel()
+        _forget(held)
+        raise
     finally:
         if not next_ask.done():
             next_ask.cancel()
