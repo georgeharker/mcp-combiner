@@ -213,4 +213,6 @@ export interface ExtensionAPI {
     sendUserMessage(text: string): void
     exec(command: string, args: string[], options?: ExecOptions): Promise<ExecResult>
     sendMessage(message: SendMessage, options?: SendMessageOptions): void
+    /** Persist a custom session entry (kept in the session file; never sent to the model). */
+    appendEntry(customType: string, data?: unknown): void
 }

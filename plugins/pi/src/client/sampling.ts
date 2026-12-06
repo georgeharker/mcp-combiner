@@ -92,6 +92,23 @@ export type SamplingDeps = {
     /** Dialog UI; undefined when there's none (ask mode then declines). */
     confirm?: (title: string, message: string) => Promise<boolean>
     log: (level: "info" | "warn", message: string) => void
+    /** Records the exchange in the session (a custom entry; never sent to the model). */
+    record?: (entry: SamplingRecord) => void
+}
+
+/** The session record of one sampling request: who asked, with what, whether
+ *  the conversation went to the model (and if not, why), and the outcome. */
+export type SamplingRecord = {
+    asker: string
+    model?: string
+    approval: SamplingApproval
+    conversation: "included" | "not asked for" | "off in this client" | "not allowed by the combiner"
+    systemPrompt?: string
+    prompt: string
+    maxTokens?: number
+    outcome: "answered" | "declined request" | "declined reply" | "failed"
+    reply?: string
+    error?: string
 }
 
 // ── MCP shapes (loose: read defensively) ──────────────────────────────────────
@@ -280,6 +297,24 @@ export async function handleSampling(
         systemPrompt = `${systemPrompt ? `${systemPrompt}\n\n` : ""}You must call one of the provided tools.`
     }
 
+    const record = (outcome: SamplingRecord["outcome"], extra: Partial<SamplingRecord> = {}): void => {
+        try {
+            deps.record?.({
+                asker: who,
+                model: `${model.provider}/${model.id}`,
+                approval: settings.approval,
+                conversation: conversationOf(params, wantsContext, Boolean(transcript)),
+                ...(typeof params.systemPrompt === "string" ? { systemPrompt: excerpt(params.systemPrompt, 2000) } : {}),
+                prompt: excerpt(lastText(messages), 2000),
+                ...(maxTokens ? { maxTokens } : {}),
+                outcome,
+                ...extra,
+            })
+        } catch {
+            // recording must never break the answer
+        }
+    }
+
     if (settings.approval === "ask") {
         if (!deps.confirm) throw new Error("sampling needs approval and this session has no dialog UI")
         const lines = [
@@ -291,23 +326,31 @@ export async function handleSampling(
             conversationNote(params, wantsContext, Boolean(transcript)),
         ].filter(Boolean)
         if (!(await deps.confirm(`Sampling request from ${who}`, lines.join("\n")))) {
+            record("declined request")
             throw new Error("the user declined the sampling request")
         }
     }
 
     const context: PiContext = { messages: toPiMessages(messages, model), ...(tools ? { tools } : {}) }
     if (systemPrompt) context.systemPrompt = systemPrompt
-    const reply = await deps.complete(model, context, { maxTokens, temperature, signal })
+    let reply: PiAssistantReply
+    try {
+        reply = await deps.complete(model, context, { maxTokens, temperature, signal })
+    } catch (e) {
+        record("failed", { error: e instanceof Error ? e.message : String(e) })
+        throw e
+    }
     const result = toMcpResult(reply, model, Boolean(tools))
+    const content = result.content
+    const replyText = Array.isArray(content)
+        ? content.map((b) => (isRecord(b) && typeof b.text === "string" ? b.text : `[${String(b.type)}]`)).join(" ")
+        : isRecord(content) && typeof content.text === "string"
+          ? content.text
+          : ""
 
     if (settings.approval === "ask" && deps.confirm) {
-        const content = result.content
-        const text = Array.isArray(content)
-            ? content.map((b) => (isRecord(b) && typeof b.text === "string" ? b.text : `[${String(b.type)}]`)).join(" ")
-            : isRecord(content) && typeof content.text === "string"
-              ? content.text
-              : ""
-        if (!(await deps.confirm(`Send this reply to ${who}?`, excerpt(text, 600) || "(empty reply)"))) {
+        if (!(await deps.confirm(`Send this reply to ${who}?`, excerpt(replyText, 600) || "(empty reply)"))) {
+            record("declined reply", { reply: excerpt(replyText, 2000) })
             throw new Error("the user declined to send the sampled reply")
         }
     } else {
@@ -317,6 +360,7 @@ export async function handleSampling(
                 `(${transcript ? "conversation included" : "no conversation"})`,
         )
     }
+    record("answered", { reply: excerpt(replyText, 2000) })
     return result
 }
 
@@ -326,14 +370,29 @@ const CONTEXT_CUT_META_KEY = "com.georgeharker.mcp-combiner/contextCut"
 
 /** The dialog line saying whether the conversation goes to the model. Always
  *  present, so "context off" is visible rather than just absent. */
-function conversationNote(params: Record<string, unknown>, wantsContext: boolean, included: boolean): string {
-    if (included) return "Conversation: your recent messages WILL be included."
-    if (wantsContext) return "Conversation: asked for, NOT included (context is off in this client)."
+function conversationOf(
+    params: Record<string, unknown>,
+    wantsContext: boolean,
+    included: boolean,
+): SamplingRecord["conversation"] {
+    if (included) return "included"
+    if (wantsContext) return "off in this client"
     const meta = isRecord(params._meta) ? params._meta : {}
-    if (typeof meta[CONTEXT_CUT_META_KEY] === "string") {
-        return "Conversation: asked for, NOT included (the combiner's sampling policy doesn't allow context)."
+    if (typeof meta[CONTEXT_CUT_META_KEY] === "string") return "not allowed by the combiner"
+    return "not asked for"
+}
+
+function conversationNote(params: Record<string, unknown>, wantsContext: boolean, included: boolean): string {
+    switch (conversationOf(params, wantsContext, included)) {
+        case "included":
+            return "Conversation: your recent messages WILL be included."
+        case "off in this client":
+            return "Conversation: asked for, NOT included (context is off in this client)."
+        case "not allowed by the combiner":
+            return "Conversation: asked for, NOT included (the combiner's sampling policy doesn't allow context)."
+        default:
+            return "Conversation: NOT included."
     }
-    return "Conversation: NOT included."
 }
 
 /** The session's recent conversation as plain text (user and assistant text

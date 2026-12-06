@@ -80,6 +80,27 @@ describe("approval", () => {
         expect(none.asked[0]).toContain("Conversation: NOT included.")
     })
 
+    it("each exchange is recorded: who, model, conversation, prompt and outcome", async () => {
+        const records: unknown[] = []
+        const ok = harness({ approval: "ask", context: false }, [true, true])
+        await handleSampling(REQUEST, "'cribsheet'", { ...ok.deps, record: (r) => records.push(r) })
+        const declined = harness({ approval: "ask", context: false }, [false])
+        await expect(
+            handleSampling(REQUEST, "'cribsheet'", { ...declined.deps, record: (r) => records.push(r) }),
+        ).rejects.toThrow("declined")
+        expect(records).toEqual([
+            expect.objectContaining({
+                asker: "'cribsheet'",
+                model: "anthropic/claude-x",
+                conversation: "off in this client",
+                prompt: "say hi",
+                outcome: "answered",
+                reply: "hello back",
+            }),
+            expect.objectContaining({ outcome: "declined request", conversation: "off in this client" }),
+        ])
+    })
+
     it("ask: declining the request never runs the model", async () => {
         const h = harness({ approval: "ask", context: false }, [false])
         await expect(handleSampling(REQUEST, undefined, h.deps)).rejects.toThrow("declined")

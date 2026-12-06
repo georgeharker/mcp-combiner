@@ -378,7 +378,11 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                 uiNotify = notify && ctx.hasUI && ctxUi?.notify ? (m, l) => ctxUi?.notify?.(m, l) : undefined
                 uiCtx = ctxUi
                 conn.bindUi({ hasUI: ctx.hasUI && Boolean(ctxUi?.select && ctxUi?.input), ui: ctxUi })
-                conn.bindSampling(samplingDepsFor(ctx, ctxUi, settings.samplingModel, clientLog))
+                conn.bindSampling({
+                    ...samplingDepsFor(ctx, ctxUi, settings.samplingModel, clientLog),
+                    // Each exchange on the session record (not sent to the model).
+                    record: (entry) => pi.appendEntry("mcp-combiner:sampling", entry),
+                })
                 // Per-session config re-resolution: worktrees and project switches read
                 // THEIR project layers (.mcp.json / .pi/mcp.json); a changed URL rebinds.
                 sessionCfg = resolveSessionConfig({

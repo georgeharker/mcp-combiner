@@ -326,6 +326,11 @@ allowed. For this chat, the extension then:
 - with context allowed and asked for: adds the recent conversation (text only) to
   the system prompt.
 
+Each request is recorded in the session file as a `mcp-combiner:sampling` entry (never
+sent to the model): who asked, the model, whether the conversation was included and if
+not why (`not asked for`, `off in this client`, `not allowed by the combiner`), the
+prompt, and the outcome with the reply.
+
 The model is `samplingModel` from the Pi settings file, or the session's model (an
 unknown `samplingModel` falls back to it, with a warning in the log). The
 dialog names who is asking: the upstream server on the handshake revision (the

@@ -6,6 +6,14 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [Unreleased]
+
+### Added
+
+- Each sampling request is recorded in the session (`mcp-combiner:sampling` custom
+  entry, not sent to the model): asker, model, whether the conversation was
+  included and why not, the prompt, and the outcome with the reply.
+
 ## [0.28.1-dev.5] - 2026-12-06
 
 ### Changed

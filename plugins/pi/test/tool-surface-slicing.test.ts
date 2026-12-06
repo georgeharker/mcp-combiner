@@ -49,6 +49,7 @@ class RecordingPi implements ExtensionAPI {
         return { stdout: "", stderr: "", code: 0, killed: false }
     }
     sendMessage(_message: SendMessage, _options?: SendMessageOptions): void {}
+    appendEntry(_customType: string, _data?: unknown): void {}
     /** Names pi currently offers (registered and not retired as hidden). */
     live(): Set<string> {
         return new Set([...this.latest.values()].filter((d) => d.exposure !== "hidden").map((d) => d.name))
