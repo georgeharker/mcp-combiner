@@ -100,9 +100,9 @@ async def test_two_chats_at_once_never_get_each_others_question(
     procs: ProcFactory, tmp_path: Path
 ) -> None:
     """Two chats asking at once on one shared stdio client: nothing says which
-    call a question belongs to, so it is declined rather than routed to the
-    wrong chat. Each chat sees either its own answer or a cancel, never the
-    other chat's."""
+    call a question belongs to, so it is refused rather than routed to the
+    wrong chat, with an error naming the fix (isolate: true). Each chat sees
+    either its own answer or that error, never the other chat's."""
     combiner = await _combiner(procs, tmp_path)
 
     def answerer(name: str) -> Any:
@@ -124,10 +124,13 @@ async def test_two_chats_at_once_never_get_each_others_question(
     )
     async with a, b:
         ra, rb = await asyncio.gather(
-            a.call_tool("mockup_mock__elicit_form", {}),
-            b.call_tool("mockup_mock__elicit_form", {}),
+            a.call_tool("mockup_mock__elicit_form", {}, raise_on_error=False),
+            b.call_tool("mockup_mock__elicit_form", {}, raise_on_error=False),
         )
     for name, result in (("a", ra), ("b", rb)):
+        if result.is_error:
+            assert '"isolate": true' in content_text(result), result
+            continue
         payload = _echo(result)
         assert payload["action"] == "cancel" or payload["content"]["ticket"] == name, payload
     assert "can't be routed" in (tmp_path / "combiner.log").read_text()
