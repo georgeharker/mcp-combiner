@@ -63,6 +63,9 @@ export type LadderResult = {
     otherServers: string[]
     /** Files that existed and were read, in ladder order. */
     sources: string[]
+    /** Layers that tried to point at a different combiner than an earlier layer
+     *  (ignored: the earlier url stays), as human-readable warnings. */
+    conflicts: string[]
 }
 
 /** The ladder, lowest precedence first. Mirrors pi-mcp-adapter's documented order. */
@@ -107,8 +110,14 @@ export function isCombinerEntry(
     return false
 }
 
-/** Parse one file's contribution: the combiner entry (if recognized) + other names. */
-function readOne(path: string, combinerOrigin: string | undefined): { entry?: CombinerEntry; others: string[] } {
+/** Parse one file's contribution: the combiner entry (if recognized), merged onto
+ *  *inherited* (what earlier ladder layers set), plus the other server names. */
+function readOne(
+    path: string,
+    combinerOrigin: string | undefined,
+    inherited: CombinerEntry | undefined,
+    conflicts: string[] = [],
+): { entry?: CombinerEntry; others: string[] } {
     let doc: unknown
     try {
         doc = JSON.parse(readFileSync(path, "utf8"))
@@ -124,17 +133,25 @@ function readOne(path: string, combinerOrigin: string | undefined): { entry?: Co
     for (const [name, raw] of Object.entries(servers)) {
         if (!isRecord(raw)) continue
         if (isCombinerEntry(name, raw, combinerOrigin)) {
-            // Later ladder files replace (not deep-merge) the entry, matching the
-            // adapter's later-wins semantics; the `combiner` block merges per-key.
-            const prev = entry
+            // A later layer (a later file, or a later entry in this one) overrides
+            // only what it sets and inherits the rest, like pi's own project
+            // entries: a project or worktree file can just switch servers off.
+            // Deny lists add up (a layer can only disable more); an allow list
+            // replaces the inherited one (it is a complete statement, and merging
+            // two would widen it).
+            const prev = entry ?? inherited
             const block: CombinerBlock = { ...(prev?.combiner ?? {}) }
             const rawBlock = isRecord(raw.combiner) ? raw.combiner : undefined
             if (rawBlock) {
                 const serversBlock = isRecord(rawBlock.servers) ? rawBlock.servers : undefined
                 if (serversBlock) {
+                    const deny = stringArray(serversBlock.deny)
+                    const inheritedDeny = block.servers?.deny
                     block.servers = {
                         allow: stringArray(serversBlock.allow) ?? block.servers?.allow,
-                        deny: stringArray(serversBlock.deny) ?? block.servers?.deny,
+                        deny: deny
+                            ? [...new Set([...(inheritedDeny ?? []), ...deny])]
+                            : inheritedDeny,
                     }
                 }
                 if (typeof rawBlock.exposeResources === "boolean") block.exposeResources = rawBlock.exposeResources
@@ -143,8 +160,19 @@ function readOne(path: string, combinerOrigin: string | undefined): { entry?: Co
                 else if (stringArray(rawBlock.directTools)?.length)
                     block.directTools = stringArray(rawBlock.directTools)
             }
+            // Which combiner to use is not a per-layer choice: a later layer that
+            // names a different one is ignored (reported), never followed.
+            let url = prev?.url
+            const rawUrl = typeof raw.url === "string" && raw.url ? raw.url : undefined
+            if (rawUrl) {
+                if (url && stripUrlToken(rawUrl) !== stripUrlToken(url)) {
+                    conflicts.push(`${path}: '${name}' url ${rawUrl} differs from ${url} set earlier; keeping ${url}`)
+                } else {
+                    url = rawUrl
+                }
+            }
             entry = {
-                url: typeof raw.url === "string" && raw.url ? raw.url : prev?.url,
+                url,
                 bearerTokenEnv:
                     typeof raw.bearerTokenEnv === "string" && raw.bearerTokenEnv
                         ? raw.bearerTokenEnv
@@ -161,12 +189,22 @@ function readOne(path: string, combinerOrigin: string | undefined): { entry?: Co
 
 /** Walk the ladder (cwd-relative project files included) and merge. */
 export function readLadder(cwd: string, combinerOrigin: string | undefined): LadderResult {
-    const out: LadderResult = { entry: {}, otherServers: [], sources: [] }
-    for (const path of ladderPaths(cwd)) {
+    return readLadderFrom(ladderPaths(cwd), combinerOrigin)
+}
+
+/** Merge the given ladder files, earliest first: each file's combiner entry
+ *  overrides what it sets and inherits the rest (see readOne). */
+export function readLadderFrom(paths: string[], combinerOrigin: string | undefined): LadderResult {
+    const out: LadderResult = { entry: {}, otherServers: [], sources: [], conflicts: [] }
+    let merged: CombinerEntry | undefined
+    for (const path of paths) {
         if (!existsSync(path)) continue
         out.sources.push(path)
-        const { entry, others } = readOne(path, combinerOrigin)
-        if (entry) out.entry = entry
+        const { entry, others } = readOne(path, combinerOrigin, merged, out.conflicts)
+        if (entry) {
+            merged = entry
+            out.entry = entry
+        }
         for (const name of others) if (!out.otherServers.includes(name)) out.otherServers.push(name)
     }
     return out
@@ -192,6 +230,7 @@ export type SessionConfig = {
     entry: CombinerEntry
     otherServers: string[]
     sources: string[]
+    conflicts: string[]
 }
 
 export type ResolveSessionConfigOptions = {
@@ -242,5 +281,6 @@ export function resolveSessionConfig(opts: ResolveSessionConfigOptions): Session
         entry: ladder.entry,
         otherServers: ladder.otherServers,
         sources: ladder.sources,
+        conflicts: ladder.conflicts,
     }
 }

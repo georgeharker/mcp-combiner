@@ -31,13 +31,15 @@ export function applyServerFilter(
     filter: { allow?: string[]; deny?: string[] } | undefined,
 ): ToolSummary[] {
     if (!filter) return tools
-    if (filter.allow?.length) {
-        return tools.filter((t) => filter.allow!.some((e) => toolServerMatches(t.name, e)))
-    }
-    if (filter.deny?.length) {
-        return tools.filter((t) => !filter.deny!.some((e) => toolServerMatches(t.name, e)))
-    }
-    return tools
+    // Both can be set once ladder layers merge (an inherited allow list plus a
+    // project's disables): a server must be allowed AND not denied.
+    const allow = filter.allow?.length ? filter.allow : undefined
+    const deny = filter.deny?.length ? filter.deny : undefined
+    return tools.filter(
+        (t) =>
+            (!allow || allow.some((e) => toolServerMatches(t.name, e))) &&
+            !(deny && deny.some((e) => toolServerMatches(t.name, e))),
+    )
 }
 
 /** fnmatch-lite: `*` → any run, `?` → one char, everything else literal. */

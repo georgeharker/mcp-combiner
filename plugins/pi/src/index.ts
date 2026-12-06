@@ -394,6 +394,7 @@ export default function mcpCombiner(pi: ExtensionAPI): void {
                             clientLog("warn", `filter apply failed: ${e instanceof Error ? e.message : String(e)}`),
                         )
                 }
+                for (const conflict of sessionCfg.conflicts) clientLog("warn", `mcp.json ladder: ${conflict}`)
                 if (sessionCfg.otherServers.length && !adapterPackageInstalled()) {
                     clientLog(
                         "info",

@@ -928,8 +928,12 @@ export class NativeCombinerConnection implements CombinerConnection {
         const token = this.effectiveToken()
         if (!token) throw new Error("no grouping token set (session not started)")
         const body: Record<string, unknown> = {}
-        if (filter.allow?.length) body.allowed_servers = filter.allow
-        else if (filter.deny?.length) body.disabled_servers = filter.deny
+        const deny = new Set(filter.deny ?? [])
+        // An allow list plus disables (merged ladder layers): send the allow list
+        // minus the disables, so the combiner's per-chat filter is the same set
+        // the extension shows.
+        if (filter.allow?.length) body.allowed_servers = filter.allow.filter((s) => !deny.has(s))
+        else if (deny.size) body.disabled_servers = [...deny]
         else return
         const res = await fetch(`${this.controlOrigin()}/sessions/token/${encodeURIComponent(token)}/filter`, {
             method: "POST",

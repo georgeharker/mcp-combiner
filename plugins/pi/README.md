@@ -124,10 +124,21 @@ Pi-side knobs (see [`settings.example.json`](./settings.example.json)):
 
 ### 2. Shared MCP config ladder — read-only
 
-The extension **reads** the standard MCP files (same ladder and precedence as
-pi-mcp-adapter, later wins): `~/.config/mcp/mcp.json` → `~/.agents/mcp.json` →
-`~/.agents/mcp/mcp.json` → `<agent dir>/mcp.json` → `.mcp.json` → `.pi/mcp.json`
-(project). It **never writes them**.
+The extension **reads** the standard MCP files (same ladder as pi-mcp-adapter):
+`~/.config/mcp/mcp.json` → `~/.agents/mcp.json` → `~/.agents/mcp/mcp.json` →
+`<agent dir>/mcp.json` → `.mcp.json` → `.pi/mcp.json` (project). It **never writes
+them**.
+
+Layers inherit, like pi's own project entries: a later layer's `mcp-combiner`
+entry overrides only what it sets and keeps the rest, so a project file can just
+switch servers off:
+
+- `servers.deny` lists **add up** across layers (a layer can only disable more);
+  an `allow` list **replaces** the inherited one. With both, a server must be
+  allowed and not denied.
+- **Which combiner** is not a per-layer choice: the first layer to set `url` wins,
+  and a later layer naming a different combiner is ignored with a warning (the same
+  combiner with another token in the path is fine).
 
 The recognized `mcp-combiner` entry carries connection + per-project exposure:
 
@@ -151,7 +162,9 @@ The recognized `mcp-combiner` entry carries connection + per-project exposure:
 ```
 
 - **`servers.allow/deny`** — per-project exposure, enforced _at the combiner_ for this
-  chat's token (sees through scripting too) and mirrored client-side.
+  chat's token (sees through scripting too) and mirrored client-side. Each pi session,
+  subagents included, has its own token, so concurrent agents never change each
+  other's filter, and the combiner's own `servers.json` is untouched.
 - **`directTools`** — an allowlist (globs) of tools to declare `direct` (verbatim,
   in every request) instead of `codemode` (reachable from scripts and pi's
   `tool_search`). `"search"` degrades to all-codemode — pi's own discovery replaces
