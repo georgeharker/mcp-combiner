@@ -335,10 +335,10 @@ test("save_target_path returns existing file when one is in scope", function()
     end)
 end)
 
-test("save_target_path falls back to start_dir/.mcp-companion.json", function()
+test("save_target_path falls back to start_dir/.mcp-combiner.json (the new name)", function()
     with_tempdir(function(tmp)
         local path = project.save_target_path(tmp)
-        assert_eq(path, tmp .. "/.mcp-companion.json")
+        assert_eq(path, tmp .. "/.mcp-combiner.json")
     end)
 end)
 
@@ -630,6 +630,134 @@ test("toggle: re-toggling restores the original visibility", function()
             error(err)
         end
     end)
+end)
+
+-- ── .mcp-combiner.json: layered, servers.json-shaped (design 01M94FE369TJT705K0TFEJJHRE) ──
+
+test("new file: servers.*.disabled, onlyServers and sampling", function()
+    with_tempdir(function(tmp)
+        write_file(
+            tmp .. "/.mcp-combiner.json",
+            '{"servers": {"jina": {"disabled": true}}, "onlyServers": ["github", "jina"], "sampling": "ask"}'
+        )
+        local cfg = project.resolve(tmp)
+        assert_list_eq(cfg.disabled_servers, { "jina" })
+        assert_list_eq(cfg.allowed_servers, { "github", "jina" })
+        assert_eq(cfg.sampling.mode, "ask")
+        -- allowed AND not disabled
+        assert_list_eq(project.resolve_allowed(true, { "github", "jina", "todoist" }, tmp), { "github" })
+    end)
+end)
+
+test("layers merge outermost first: disables add up, allow replaces, sampling narrows", function()
+    with_tempdir(function(tmp)
+        local inner = tmp .. "/a/b"
+        write_file(
+            tmp .. "/.mcp-combiner.json",
+            '{"servers": {"jina": {"disabled": true}}, "onlyServers": ["github", "todoist", "jina"], "sampling": {"mode": "ask", "context": true}}'
+        )
+        write_file(
+            inner .. "/.mcp-combiner.json",
+            '{"servers": {"todoist": {"disabled": true}}, "onlyServers": ["github", "todoist"], "sampling": "yes"}'
+        )
+        local cfg, root = project.resolve(inner)
+        assert_eq(root, inner)
+        assert_list_eq(cfg.disabled_servers, { "jina", "todoist" })
+        assert_list_eq(cfg.allowed_servers, { "github", "todoist" })
+        assert_eq(cfg.sampling.mode, "ask") -- the inner "yes" can't widen
+        assert_eq(cfg.sampling.context, false)
+    end)
+end)
+
+test("clients.<adapter> sections narrow the top level", function()
+    with_tempdir(function(tmp)
+        write_file(
+            tmp .. "/.mcp-combiner.json",
+            '{"sampling": "yes", "clients": {"claude": {"sampling": "no", "servers": {"github": {"disabled": true}}}}}'
+        )
+        assert_eq(project.resolve_sampling(tmp, "claude").mode, "no")
+        assert_eq(project.resolve_sampling(tmp, "copilot").mode, "yes")
+        local allowed = project.resolve_allowed(true, { "github", "jina" }, tmp, "claude")
+        assert_list_eq(allowed, { "jina" })
+    end)
+end)
+
+test("a full server definition is reported, not loaded", function()
+    with_tempdir(function(tmp)
+        write_file(tmp .. "/.mcp-combiner.json", '{"servers": {"extra": {"command": "npx"}}}')
+        local cfg = project.resolve(tmp)
+        assert_eq(cfg.disabled_servers, nil)
+        assert_eq(#_captured_warns, 1)
+        assert(_captured_warns[1]:find("full definition", 1, true), _captured_warns[1])
+    end)
+end)
+
+test("a bad sampling value fails that file with a warning", function()
+    with_tempdir(function(tmp)
+        write_file(tmp .. "/.mcp-combiner.json", '{"sampling": "maybe"}')
+        assert_eq(project.resolve(tmp), nil)
+        assert_eq(#_captured_warns, 1)
+    end)
+end)
+
+test("legacy and new files in one tree both apply", function()
+    with_tempdir(function(tmp)
+        write_file(tmp .. "/.mcp-companion.json", '{"disabled_servers": ["jina"]}')
+        write_file(tmp .. "/sub/.mcp-combiner.json", '{"servers": {"github": {"disabled": true}}}')
+        local cfg = project.resolve(tmp .. "/sub")
+        assert_list_eq(cfg.disabled_servers, { "jina", "github" })
+    end)
+end)
+
+test("the combiner's project file names are honoured", function()
+    with_tempdir(function(tmp)
+        write_file(tmp .. "/.team-mcp.json", '{"servers": {"jina": {"disabled": true}}}')
+        assert_eq(project.resolve(tmp), nil)
+        project.set_project_files({ ".team-mcp.json" })
+        local cfg = project.resolve(tmp)
+        project.set_project_files({ ".mcp-combiner.json" })
+        assert_list_eq(cfg.disabled_servers, { "jina" })
+    end)
+end)
+
+test("toggle in a .mcp-combiner.json keeps its other keys", function()
+    with_tempdir(function(tmp)
+        local path = tmp .. "/.mcp-combiner.json"
+        write_file(
+            path,
+            '{"sampling": "no", "clients": {"claude": {"sampling": "ask"}}, "servers": {"jina": {"disabled": true, "note": "x"}}}'
+        )
+        local r = project.toggle_in_project_file("github", { "github", "jina", "todoist" }, tmp)
+        assert_eq(r.was_visible, true)
+        assert_eq(r.now_visible, false)
+        local doc = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
+        assert_eq(doc.sampling, "no")
+        assert_eq(doc.clients.claude.sampling, "ask")
+        assert_eq(doc.servers.jina.note, "x") -- the entry's other keys survive
+        local cfg = project.resolve(tmp)
+        assert_eq(project.project_disabled_set(cfg, { "github", "jina", "todoist" }).github, true)
+        -- and back
+        r = project.toggle_in_project_file("github", { "github", "jina", "todoist" }, tmp)
+        assert_eq(r.now_visible, true)
+    end)
+end)
+
+test("toggle edits the nearest file only; an outer disable stays", function()
+    with_tempdir(function(tmp)
+        write_file(tmp .. "/.mcp-combiner.json", '{"servers": {"jina": {"disabled": true}}}')
+        write_file(tmp .. "/sub/.mcp-combiner.json", "{}")
+        local r = project.toggle_in_project_file("github", { "github", "jina" }, tmp .. "/sub")
+        assert_eq(r.path, tmp .. "/sub/.mcp-combiner.json")
+        local outer = vim.json.decode(table.concat(vim.fn.readfile(tmp .. "/.mcp-combiner.json"), "\n"))
+        assert_eq(outer.servers.jina.disabled, true)
+        local cfg = project.resolve(tmp .. "/sub")
+        assert_list_eq(cfg.disabled_servers, { "jina", "github" })
+    end)
+end)
+
+test("encode_doc writes an empty allow list as []", function()
+    local text = project.encode_doc(project.apply_payload({}, { allowed_servers = {} }))
+    assert(text:find('"onlyServers": %[%]'), text)
 end)
 
 print(string.format("\n=== %d passed, %d failed ===", passed, failed))

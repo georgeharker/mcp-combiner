@@ -868,16 +868,36 @@ function M._apply_token_filter(chat)
     end)
 
     local allowed = chat._mcp_allowed_servers
+    local project = require("mcp_companion.project")
+    local sessions = require("mcp_companion.combiner.sessions")
 
-    -- Nothing to do if no server filter is needed
-    if allowed == nil then
+    -- Learn the combiner's project file names once (later chats use them).
+    if not M._project_files_fetched then
+        M._project_files_fetched = true
+        sessions.get_project_config(function(err, data)
+            if not err and data and type(data.projectFiles) == "table" then
+                project.set_project_files(data.projectFiles)
+            end
+        end)
+    end
+
+    -- The project's sampling setting (its adapter section narrows the top
+    -- level); the combiner narrows it again by its root policy, per chat.
+    local adapter_name = chat.adapter and chat.adapter.name
+    local sampling = project.resolve_sampling(nil, adapter_name)
+
+    -- Nothing to do if no server filter or sampling setting is needed
+    if allowed == nil and sampling == nil then
         log.debug("CC: no filter, all servers enabled (token=%s)", token)
         require("mcp_companion.cc.chat_tools").sync(chat)
         return
     end
 
-    local sessions = require("mcp_companion.combiner.sessions")
-    sessions.set_filter(token, { allowed_servers = allowed }, function(err, data)
+    local body = { sampling = sampling }
+    if allowed ~= nil then
+        body.allowed_servers = allowed
+    end
+    sessions.set_filter(token, body, function(err, data)
         if err then
             log.warn("CC: session filter failed: %s", err)
             return

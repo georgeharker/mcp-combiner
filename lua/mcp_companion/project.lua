@@ -1,49 +1,117 @@
 --- mcp-companion.nvim — Project-directory configuration
 ---
---- Walks up from a starting directory looking for ``.mcp-companion.json`` and
---- returns its parsed contents.  The file controls per-project visibility of
---- MCP servers — independent of the global ``cc.auto_http_tools`` /
---- ``cc.auto_acp_tools`` / ``cc.auto_cli_tools`` settings.  The file is
---- keyed by adapter name (not by interaction kind), so a single project
---- file applies to HTTP CC chats, ACP CC chats, and CLI sessions alike
---- when they use the same adapter / agent name.  Schema:
+--- A chat's project settings for the combiner live in the combiner's own
+--- project files: ``.mcp-combiner.json`` by default (the combiner's
+--- ``projectFiles`` can name others; see M.set_project_files), found walking
+--- up from the chat's folder and merged outermost first (design
+--- 01M94FE369TJT705K0TFEJJHRE). Shaped like the combiner's servers.json:
 ---
 ---     {
----       "$schema": "https://geohar.github.io/mcp-companion/project.schema.json",
----       "allowed_servers": ["github", "gws"]   // mutually exclusive with disabled_servers
+---       "servers": { "jina": { "disabled": true } },  // disables add up across layers
+---       "onlyServers": ["github", "gws"],              // allow list: replaces an inherited one
+---       "sampling": "no",                              // yes | ask | no, or {mode, context}: narrows
+---       "clients": { "<adapter>": { ...same keys... } }, // per-adapter overrides
+---       "tool_system_prompts": false,                  // Neovim-only keys, as before
+---       "auto_approve": { "github": true }
 ---     }
 ---
---- The discovery is stateless: every chat-session-init re-reads the file so
+--- A project can only narrow: disables add up, sampling only goes yes -> ask
+--- -> no and context only on -> off; the combiner narrows again by its root.
+--- The retired ``.mcp-companion.json`` (keys allowed_servers /
+--- disabled_servers / adapters) is still read, with a one-time notice.
+---
+--- The discovery is stateless: every chat-session-init re-reads the files so
 --- changes take effect without reloading Neovim.
 ---
 --- @module mcp_companion.project
 
 local M = {}
 
-local PROJECT_FILE = ".mcp-companion.json"
+local DEFAULT_PROJECT_FILE = ".mcp-combiner.json"
+local LEGACY_PROJECT_FILE = ".mcp-companion.json"
+
+--- The file names to look for (the combiner's ``projectFiles``).
+local project_files = { DEFAULT_PROJECT_FILE }
 
 local log = require("mcp_companion.log")
 
---- Walk upward from *start_dir* looking for ``.mcp-companion.json``.
---- Returns the directory containing the file, or nil if none is found before
---- the filesystem root.
+--- Use the combiner's ``projectFiles`` (GET /sessions/project-config).
+--- @param names string[]
+function M.set_project_files(names)
+    if type(names) == "table" and #names > 0 then
+        project_files = vim.deepcopy(names)
+    end
+end
+
+--- @return string[]
+function M.project_files()
+    return vim.deepcopy(project_files)
+end
+
+--- @param path string
+--- @return boolean
+local function is_legacy(path)
+    return vim.fs.basename(path) == LEGACY_PROJECT_FILE and not vim.tbl_contains(project_files, LEGACY_PROJECT_FILE)
+end
+
+local warned_legacy = {}
+
+--- @param path string
+local function notice_legacy(path)
+    if warned_legacy[path] then
+        return
+    end
+    warned_legacy[path] = true
+    vim.schedule(function()
+        vim.notify(
+            string.format(
+                "mcp-companion: %s is retired; rename it to %s (and see the README for the new keys)",
+                path,
+                project_files[1] or DEFAULT_PROJECT_FILE
+            ),
+            vim.log.levels.WARN
+        )
+    end)
+end
+
+--- Every project file in scope for *start_dir*, outermost first.
+--- @param start_dir? string Defaults to vim.fn.getcwd().
+--- @return string[] paths
+function M.find_files(start_dir)
+    local dir = start_dir or vim.fn.getcwd()
+    if not dir or dir == "" then
+        return {}
+    end
+    local dirs = { dir }
+    for parent in vim.fs.parents(dir) do
+        table.insert(dirs, parent)
+    end
+    local out = {}
+    for i = #dirs, 1, -1 do
+        for _, name in ipairs(project_files) do
+            local path = vim.fs.joinpath(dirs[i], name)
+            if vim.uv.fs_stat(path) then
+                table.insert(out, path)
+            end
+        end
+        if not vim.tbl_contains(project_files, LEGACY_PROJECT_FILE) then
+            local legacy = vim.fs.joinpath(dirs[i], LEGACY_PROJECT_FILE)
+            if vim.uv.fs_stat(legacy) then
+                table.insert(out, legacy)
+            end
+        end
+    end
+    return out
+end
+
+--- The nearest project file for *start_dir* (the one a save updates).
+--- Returns the directory containing it and its path, or nil.
 --- @param start_dir? string Defaults to vim.fn.getcwd().
 --- @return string|nil root_dir
 --- @return string|nil file_path
 function M.find_root(start_dir)
-    local dir = start_dir or vim.fn.getcwd()
-    if not dir or dir == "" then
-        return nil, nil
-    end
-
-    -- vim.fs.find walks upward when given upward=true; cap at first hit.
-    local hits = vim.fs.find(PROJECT_FILE, {
-        upward = true,
-        type = "file",
-        path = dir,
-        limit = 1,
-    })
-    local file = hits[1]
+    local files = M.find_files(start_dir)
+    local file = files[#files]
     if not file then
         return nil, nil
     end
@@ -76,13 +144,13 @@ local function read_and_parse(file_path)
     return decoded, nil
 end
 
---- Validate the parsed project config against the schema.
+--- Validate a legacy ``.mcp-companion.json`` against its schema.
 --- Returns the validated config or (nil, error).  Unknown server names are
 --- *not* checked here — that's done at apply time against the live server list.
 --- @param raw table
 --- @return table|nil config
 --- @return string|nil error
-local function validate(raw)
+local function validate_legacy(raw)
     local allowed = raw.allowed_servers
     local disabled = raw.disabled_servers
 
@@ -188,6 +256,182 @@ local function validate(raw)
         nil
 end
 
+local SAMPLING_MODES = { "no", "ask", "yes" } -- narrow -> wide
+
+--- @param v any
+--- @return table|nil sampling {mode, context}
+--- @return string|nil error
+local function parse_sampling(v)
+    if v == nil then
+        return nil, nil
+    end
+    local raw = type(v) == "string" and { mode = v } or v
+    if type(raw) ~= "table" or not vim.tbl_contains(SAMPLING_MODES, raw.mode) then
+        return nil, 'sampling must be "yes", "ask", "no" or {mode, context}'
+    end
+    return { mode = raw.mode, context = raw.context == true }, nil
+end
+
+--- @param a table|nil
+--- @param b table|nil
+--- @return table|nil
+local function narrow_sampling(a, b)
+    if not a then
+        return b
+    end
+    if not b then
+        return a
+    end
+    local function rank(m)
+        for i, x in ipairs(SAMPLING_MODES) do
+            if x == m then
+                return i
+            end
+        end
+        return 1
+    end
+    local mode = rank(a.mode) <= rank(b.mode) and a.mode or b.mode
+    return { mode = mode, context = a.context and b.context }
+end
+
+--- Validate one layer of a ``.mcp-combiner.json`` (top level, or a
+--- ``clients.<name>`` section) into the internal shape.
+--- @param raw table
+--- @param where string
+--- @param allow_clients boolean
+--- @return table|nil config
+--- @return string|nil error
+local function validate_new(raw, where, allow_clients)
+    local cfg = {}
+    local servers = raw.servers or raw.mcpServers
+    if servers ~= nil then
+        if type(servers) ~= "table" or vim.islist(servers) then
+            return nil, where .. ": servers must be an object of server name -> settings"
+        end
+        local disabled = {}
+        for name, entry in pairs(servers) do
+            if type(entry) == "table" then
+                if entry.disabled == true then
+                    table.insert(disabled, name)
+                end
+                if entry.command ~= nil or entry.url ~= nil then
+                    log.warn(
+                        "project config (%s): server '%s' is a full definition; extra upstreams per project aren't supported yet (ignored)",
+                        where,
+                        name
+                    )
+                end
+            end
+        end
+        table.sort(disabled)
+        if #disabled > 0 then
+            cfg.disabled_servers = disabled
+        end
+    end
+    if raw.onlyServers ~= nil then
+        if type(raw.onlyServers) ~= "table" then
+            return nil, where .. ": onlyServers must be an array of strings"
+        end
+        for i, v in ipairs(raw.onlyServers) do
+            if type(v) ~= "string" or v == "" then
+                return nil, where .. ": onlyServers[" .. i .. "] must be a non-empty string"
+            end
+        end
+        cfg.allowed_servers = raw.onlyServers
+    end
+    local sampling, serr = parse_sampling(raw.sampling)
+    if serr then
+        return nil, where .. ": " .. serr
+    end
+    cfg.sampling = sampling
+    -- The Neovim-only keys, validated as in the legacy file.
+    local legacy_part, lerr = validate_legacy({
+        tool_system_prompts = raw.tool_system_prompts,
+        auto_approve = raw.auto_approve,
+    })
+    if not legacy_part then
+        return nil, where .. ": " .. lerr
+    end
+    cfg.tool_system_prompts = legacy_part.tool_system_prompts
+    cfg.auto_approve = legacy_part.auto_approve
+    if allow_clients and raw.clients ~= nil then
+        if type(raw.clients) ~= "table" or vim.islist(raw.clients) then
+            return nil, where .. ": clients must be an object"
+        end
+        cfg.adapters = {}
+        for name, section in pairs(raw.clients) do
+            if type(section) ~= "table" then
+                return nil, where .. ": clients." .. tostring(name) .. " must be an object"
+            end
+            local sub, err = validate_new(section, where .. " clients." .. name, false)
+            if not sub then
+                return nil, err
+            end
+            cfg.adapters[name] = sub
+        end
+    end
+    return cfg, nil
+end
+
+--- Merge *layer* onto *base* (inner over outer): disables add up, an allow
+--- list replaces, sampling narrows, the Neovim keys take the inner value.
+--- @param base table|nil
+--- @param layer table
+--- @return table
+local function merge(base, layer)
+    if not base then
+        return layer
+    end
+    local out = vim.deepcopy(base)
+    if layer.disabled_servers then
+        local seen, list = {}, {}
+        for _, n in ipairs(out.disabled_servers or {}) do
+            seen[n] = true
+            table.insert(list, n)
+        end
+        for _, n in ipairs(layer.disabled_servers) do
+            if not seen[n] then
+                seen[n] = true
+                table.insert(list, n)
+            end
+        end
+        out.disabled_servers = list
+    end
+    if layer.allowed_servers then
+        out.allowed_servers = layer.allowed_servers
+    end
+    out.sampling = narrow_sampling(out.sampling, layer.sampling)
+    if layer.tool_system_prompts ~= nil then
+        out.tool_system_prompts = layer.tool_system_prompts
+    end
+    if layer.auto_approve then
+        out.auto_approve = vim.tbl_extend("force", out.auto_approve or {}, layer.auto_approve)
+    end
+    if layer.adapters then
+        out.adapters = out.adapters or {}
+        for name, section in pairs(layer.adapters) do
+            out.adapters[name] = merge(out.adapters[name], section)
+        end
+    end
+    return out
+end
+
+--- Read one project file into the internal shape (nil + error on failure).
+--- @param file string
+--- @return table|nil
+--- @return string|nil
+function M.read_file(file)
+    local raw, parse_err = read_and_parse(file)
+    if not raw then
+        return nil, parse_err
+    end
+    if is_legacy(file) then
+        notice_legacy(file)
+        return validate_legacy(raw)
+    end
+    return validate_new(raw, file, true)
+end
+
 --- Resolve the per-project auto-approve override for a server, if any.
 --- Returns the spec (boolean | string[]) from ``.mcp-companion.json``'s
 --- ``auto_approve.<server_name>``, or nil if no project file / no override.
@@ -210,24 +454,35 @@ end
 --- @return table|nil config
 --- @return string|nil root_dir
 function M.resolve(start_dir)
-    local root, file = M.find_root(start_dir)
-    if not root or not file then
+    local files = M.find_files(start_dir)
+    if #files == 0 then
         return nil, nil
     end
-
-    local raw, parse_err = read_and_parse(file)
-    if not raw then
-        log.warn("project config: %s", parse_err)
-        return nil, root
+    local root = vim.fs.dirname(files[#files])
+    local cfg
+    for _, file in ipairs(files) do
+        local layer, err = M.read_file(file)
+        if layer then
+            cfg = merge(cfg, layer)
+        else
+            log.warn("project config (%s): %s", file, err)
+        end
     end
-
-    local cfg, validate_err = validate(raw)
-    if not cfg then
-        log.warn("project config (%s): %s", file, validate_err)
-        return nil, root
-    end
-
     return cfg, root
+end
+
+--- The project's sampling setting for *adapter_name* (its section narrows the
+--- top level), or nil when no layer sets one.
+--- @param start_dir? string
+--- @param adapter_name? string
+--- @return table|nil {mode, context}
+function M.resolve_sampling(start_dir, adapter_name)
+    local cfg = M.resolve(start_dir)
+    if not cfg then
+        return nil
+    end
+    local section = adapter_name and cfg.adapters and cfg.adapters[adapter_name]
+    return narrow_sampling(cfg.sampling, section and section.sampling or nil)
 end
 
 --- Decide the per-session allowed-servers list.
@@ -303,7 +558,18 @@ function M._apply_project_to_allowed(project_cfg, known_servers)
     end
 
     if project_cfg.allowed_servers then
-        return keep_known(project_cfg.allowed_servers, "allowed_servers")
+        -- Merged layers can carry both: allowed AND not disabled.
+        local off = {}
+        for _, name in ipairs(project_cfg.disabled_servers or {}) do
+            off[name] = true
+        end
+        local out = {}
+        for _, name in ipairs(keep_known(project_cfg.allowed_servers, "allowed_servers")) do
+            if not off[name] then
+                table.insert(out, name)
+            end
+        end
+        return out
     end
 
     if project_cfg.disabled_servers then
@@ -430,10 +696,77 @@ function M.encode(payload)
     return table.concat(lines, "\n") .. "\n"
 end
 
+--- Set a ``.mcp-combiner.json`` document's server keys from *payload*
+--- (``{allowed_servers}`` or ``{disabled_servers}``), keeping everything else.
+--- @param doc table
+--- @param payload table
+--- @return table doc
+function M.apply_payload(doc, payload)
+    doc.onlyServers = nil
+    local servers = type(doc.servers) == "table" and not vim.islist(doc.servers) and doc.servers or {}
+    for _, entry in pairs(servers) do
+        if type(entry) == "table" then
+            entry.disabled = nil
+        end
+    end
+    if payload.allowed_servers then
+        doc.onlyServers = payload.allowed_servers
+    else
+        for _, name in ipairs(payload.disabled_servers or {}) do
+            servers[name] = type(servers[name]) == "table" and servers[name] or {}
+            servers[name].disabled = true
+        end
+    end
+    for name, entry in pairs(servers) do
+        if type(entry) == "table" and next(entry) == nil then
+            servers[name] = nil
+        end
+    end
+    doc.servers = next(servers) and servers or nil
+    return doc
+end
+
+--- Pretty JSON (4-space indent, keys sorted) for a project document.
+--- @param value any
+--- @param indent? string
+--- @return string
+function M.encode_doc(value, indent)
+    indent = indent or ""
+    local inner = indent .. "    "
+    if type(value) == "table" then
+        -- vim.json.decode gives an empty object a marker metatable; any other
+        -- empty table is an empty array (onlyServers = []).
+        if getmetatable(value) ~= vim._empty_dict_mt and vim.islist(value) then
+            if #value == 0 then
+                return "[]"
+            end
+            local parts = {}
+            for _, v in ipairs(value) do
+                table.insert(parts, inner .. M.encode_doc(v, inner))
+            end
+            return "[\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "]"
+        end
+        local keys = vim.tbl_keys(value)
+        if #keys == 0 then
+            return "{}"
+        end
+        table.sort(keys, function(a, b)
+            return tostring(a) < tostring(b)
+        end)
+        local parts = {}
+        for _, k in ipairs(keys) do
+            table.insert(parts, inner .. vim.json.encode(tostring(k)) .. ": " .. M.encode_doc(value[k], inner))
+        end
+        return "{\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "}"
+    end
+    return vim.json.encode(value)
+end
+
 --- Resolve the path the project file should be saved to.
---- An existing ``.mcp-companion.json`` walked up from *start_dir* wins so that
---- a save call updates the same file the chat is already reading.  Otherwise
---- the file is created at *start_dir*/.mcp-companion.json.
+--- The nearest existing project file walked up from *start_dir* wins so that
+--- a save call updates the file the chat is already reading.  Otherwise
+--- the file is created at *start_dir*/.mcp-combiner.json (the first of the
+--- combiner's project file names).
 --- @param start_dir? string Defaults to vim.fn.getcwd().
 --- @return string path
 function M.save_target_path(start_dir)
@@ -442,7 +775,7 @@ function M.save_target_path(start_dir)
     if file then
         return file
     end
-    return start_dir .. "/" .. PROJECT_FILE
+    return vim.fs.joinpath(start_dir, project_files[1] or DEFAULT_PROJECT_FILE)
 end
 
 --- Resolve the effective ``tool_system_prompts`` value.
@@ -482,11 +815,8 @@ function M.project_disabled_set(project_cfg, known_servers)
     if not project_cfg then
         return out
     end
-    if project_cfg.disabled_servers then
-        for _, name in ipairs(project_cfg.disabled_servers) do
-            out[name] = true
-        end
-        return out
+    for _, name in ipairs(project_cfg.disabled_servers or {}) do
+        out[name] = true
     end
     if project_cfg.allowed_servers then
         local allowed = {}
@@ -522,19 +852,20 @@ end
 function M.toggle_in_project_file(server_name, known_servers, start_dir)
     assert(type(server_name) == "string" and server_name ~= "", "project.toggle_in_project_file: server_name required")
 
-    local project_cfg, _root = M.resolve(start_dir)
+    -- Visibility from every layer; the edit goes to the nearest file only (its
+    -- own layer), so an outer file's settings stay as they are.
+    local merged = M.resolve(start_dir)
+    local was_visible = not M.project_disabled_set(merged, known_servers)[server_name]
+    local target = M.save_target_path(start_dir)
+    local project_cfg = vim.uv.fs_stat(target) and M.read_file(target) or nil
     local disabled = M.project_disabled_set(project_cfg, known_servers)
+    -- Visible now -> hide it; hidden now -> show it (in this file's layer).
+    disabled[server_name] = was_visible or nil
 
-    local was_visible = not disabled[server_name]
-    if disabled[server_name] then
-        disabled[server_name] = nil
-    else
-        disabled[server_name] = true
-    end
-    local now_visible = not disabled[server_name]
-
-    -- Preserve the existing file's shape; default to "shortest" when creating.
-    local format = "shortest"
+    -- Preserve the existing file's shape. A new-format file defaults to a
+    -- disable (it layers: an allow list would replace the outer files' lists);
+    -- a legacy file is created in the shortest form, as before.
+    local format = is_legacy(target) and "shortest" or "disabled"
     if project_cfg then
         if project_cfg.allowed_servers then
             format = "allowed"
@@ -547,11 +878,11 @@ function M.toggle_in_project_file(server_name, known_servers, start_dir)
         disabled = disabled,
         known_servers = known_servers,
         format = format,
-        path = M.save_target_path(start_dir),
+        path = target,
         force = true,
     })
     result.was_visible = was_visible
-    result.now_visible = now_visible
+    result.now_visible = not M.project_disabled_set(M.resolve(start_dir), known_servers)[server_name]
     return result
 end
 
@@ -584,7 +915,6 @@ function M.save(opts)
     assert(opts.known_servers, "project.save: known_servers required")
 
     local payload = M.format_payload(opts.disabled or {}, opts.known_servers, opts.format)
-    local contents = M.encode(payload)
     local path = opts.path or M.save_target_path()
 
     local fd = io.open(path, "r")
@@ -592,6 +922,21 @@ function M.save(opts)
     if fd then
         existing = fd:read("*a")
         fd:close()
+    end
+    local contents
+    if is_legacy(path) then
+        contents = M.encode(payload)
+    else
+        -- .mcp-combiner.json: change only the server keys, keep the rest
+        -- (sampling, clients, the Neovim keys, extra fields).
+        local doc = {}
+        if existing and existing ~= "" then
+            local ok, decoded = pcall(vim.json.decode, existing)
+            if ok and type(decoded) == "table" then
+                doc = decoded
+            end
+        end
+        contents = M.encode_doc(M.apply_payload(doc, payload))
     end
 
     if existing == contents then

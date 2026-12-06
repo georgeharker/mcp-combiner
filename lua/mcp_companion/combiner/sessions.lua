@@ -55,6 +55,18 @@ function M.set_filter(token, body, done)
     })
 end
 
+--- The combiner's project-config: the project file names to look for and its
+--- root sampling policy (GET /sessions/project-config).
+--- @param done fun(err: string|nil, data: table|nil)
+function M.get_project_config(done)
+    require("mcp_companion.http").request({
+        url = require("mcp_companion.config").combiner_url() .. "/sessions/project-config",
+        method = "get",
+        timeout = 5000,
+        callback = _handle(done),
+    })
+end
+
 --- Read a token's current (or pending) filter state.
 --- @param token string
 --- @param done fun(err: string|nil, data: table|nil)

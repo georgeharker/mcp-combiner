@@ -1,0 +1,73 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://raw.githubusercontent.com/georgeharker/mcp-combiner/main/docs/schemas/mcp-combiner.project.schema.json",
+    "title": "mcp-combiner project file",
+    "description": "A chat's project settings for the combiner (.mcp-combiner.json, or the names the combiner's servers.json lists in projectFiles). Clients walk up from the chat's folder and merge every file found, outermost first, then send the result on the per-chat filter call; the combiner enforces it for that chat only. A project can only narrow: server disables add up across files, onlyServers replaces an inherited allow list, sampling only goes yes -> ask -> no and context only on -> off. Shaped like the combiner's servers.json.",
+    "type": "object",
+    "$defs": {
+        "serverNames": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "uniqueItems": true
+        },
+        "sampling": {
+            "description": "Whether upstreams may ask this chat's client to run its model: \"yes\" (the client answers without asking), \"ask\" (the client asks the user), \"no\" (refused at the combiner). Narrows the combiner's root policy. The object form also sets context: whether an includeContext request may add the conversation (both the root and every project layer must allow it).",
+            "oneOf": [
+                { "enum": ["yes", "ask", "no"] },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "mode": { "enum": ["yes", "ask", "no"] },
+                        "context": { "type": "boolean" }
+                    },
+                    "required": ["mode"]
+                }
+            ]
+        },
+        "servers": {
+            "description": "Per-server settings, as in servers.json. { \"disabled\": true } switches a server off for chats in this project (disables add up across files). Full definitions (command / url) would add an upstream for this project; that isn't supported yet and is reported.",
+            "type": "object",
+            "additionalProperties": {
+                "type": "object",
+                "properties": { "disabled": { "type": "boolean" } }
+            }
+        },
+        "autoApprove": {
+            "description": "Neovim only: per-server auto-approve overrides for in-process CodeCompanion tool calls. Each value is true, false/[] or an array of tool-name globs and tier:<read|navigate|write|exec> aliases.",
+            "type": "object",
+            "additionalProperties": {
+                "oneOf": [
+                    { "type": "boolean" },
+                    { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true }
+                ]
+            }
+        },
+        "layer": {
+            "type": "object",
+            "properties": {
+                "servers": { "$ref": "#/$defs/servers" },
+                "mcpServers": { "$ref": "#/$defs/servers" },
+                "onlyServers": {
+                    "description": "Allow list: only these servers are visible (minus any disabled). Replaces an allow list inherited from an outer file. List \"neovim\" to keep the editor's own neovim_* tools.",
+                    "$ref": "#/$defs/serverNames"
+                },
+                "sampling": { "$ref": "#/$defs/sampling" },
+                "tool_system_prompts": {
+                    "description": "Neovim only: add per-tool natural-language system messages (overrides cc.tool_system_prompts).",
+                    "type": "boolean"
+                },
+                "auto_approve": { "$ref": "#/$defs/autoApprove" }
+            }
+        }
+    },
+    "allOf": [{ "$ref": "#/$defs/layer" }],
+    "properties": {
+        "$schema": { "type": "string" },
+        "clients": {
+            "description": "Per-client overrides, applied after the top level: keys are client names (\"pi\", \"claude-code\", \"opencode\") or, for Neovim, adapter / agent names (e.g. \"moonshot-ai\", \"claude_code\"). Each value takes the same keys as the top level.",
+            "type": "object",
+            "additionalProperties": { "$ref": "#/$defs/layer" }
+        }
+    }
+}

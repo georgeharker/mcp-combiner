@@ -23,9 +23,9 @@ UI.
 > ℹ️ **The repository is now `mcp-combiner`** (formerly `mcp-companion`; GitHub
 > redirects the old URLs). Update plugin specs to `georgeharker/mcp-combiner` when
 > convenient. The Neovim plugin's Lua module is still `mcp_companion`, so
-> `require("mcp_companion")`, existing configs, `.mcp-companion.json` project
-> files and the Claude Code marketplace name (`mcp-combiner@mcp-companion`) are
-> unchanged.
+> `require("mcp_companion")`, existing configs and the Claude Code marketplace
+> name (`mcp-combiner@mcp-companion`) are unchanged. Project files are now
+> `.mcp-combiner.json`; a `.mcp-companion.json` is still read, with a notice.
 
 > 📖 Rendered documentation:
 > [docs.georgeharker.com/mcp-combiner](https://docs.georgeharker.com/mcp-combiner/)
@@ -1603,7 +1603,7 @@ before execution:
    to every tool).
 2. **Per-server auto-approve spec** — the same spec for proxied and native
    servers (see [Auto-approve spec](#auto-approve-spec)). Resolution order is
-   per-project `.mcp-companion.json` `auto_approve.<server>` → plugin-level
+   per-project `.mcp-combiner.json` `auto_approve.<server>` → plugin-level
    (`autoApprove` in servers.json for proxied; `native_servers.<name>.auto_approve`
    for native).
 3. **User prompt** — `vim.ui.select` ("Allow" / "Deny")
@@ -1635,7 +1635,7 @@ tool, add an `ask` rule like `mcp__mcp-companion__neovim_edit_buffer` (or a
 broader pattern) in its `settings.json` per the linked docs.
 
 > Beyond that opt-in policy, the combiner's controls are **exposure**, not
-> approval: per-session server gating (`/mcp-session`, `.mcp-companion.json`) and
+> approval: per-session server gating (`/mcp-session`, `.mcp-combiner.json`) and
 > the `exec` tier being off by default (`native_servers.neovim.expose_exec`).
 > Combine those with the agent's permission rules above.
 
@@ -1829,7 +1829,7 @@ Agent: [calls todoist_get_tasks autonomously via combiner]
 | `:MCPReload`                                          | Re-read the config file and apply server changes without a restart                                                                                       |
 | `:MCPLog`                                             | Open the log file in a buffer                                                                                                                            |
 | `:MCPToggleServer <name>`                             | Globally enable/disable a server                                                                                                                         |
-| `:MCPSaveProjectConfig [shortest\|allowed\|disabled]` | Snapshot the current chat session's MCP server visibility to `.mcp-companion.json` (see [Per-project defaults](#per-project-defaults-mcp-companionjson)) |
+| `:MCPSaveProjectConfig [shortest\|allowed\|disabled]` | Snapshot the current chat session's MCP server visibility to `.mcp-combiner.json` (see [Per-project defaults](#per-project-defaults-mcp-combinerjson)) |
 
 ```lua
 vim.keymap.set("n", "<leader>ms", "<cmd>MCPStatus<cr>", { desc = "MCP status" })
@@ -1842,7 +1842,7 @@ counts. Key bindings:
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `<CR>`    | Expand/collapse the server under the cursor                                                                                                               |
 | `e`       | Toggle **global** enable/disable (calls `combiner__enable_server` / `combiner__disable_server`)                                                           |
-| `p`       | Toggle the server's visibility in `.mcp-companion.json` (creates the file if absent; preserves the existing `allowed_servers` / `disabled_servers` shape) |
+| `p`       | Toggle the server's visibility in the nearest `.mcp-combiner.json` (creates it if absent; keeps the file's other keys) |
 | `S`       | Toggle the server for **this chat session only** — equivalent to `/mcp-session` on the chat the status window was opened from                             |
 | `r`       | Refresh from the combiner                                                                                                                                 |
 | `R`       | Restart the combiner                                                                                                                                      |
@@ -1855,7 +1855,7 @@ The three toggle keys (`e`, `p`, `S`) form a hierarchy from broadest to
 narrowest scope:
 
 - `e` — global, persists in the combiner for every session.
-- `p` — per-project, persists across Neovim restarts via `.mcp-companion.json`.
+- `p` — per-project, persists across Neovim restarts via `.mcp-combiner.json`.
 - `S` — per-chat, lives only as long as the chat session.
 
 A server hidden by the project file shows `[project off]`; one hidden by a
@@ -1985,7 +1985,7 @@ require("mcp_companion").setup({
         -- Whether to add per-tool natural-language system messages alongside the tools array.
         -- true (default): helps models that ignore JSON-Schema descriptions.
         -- false: saves tokens (descriptions duplicate the schema's `description` fields).
-        -- Overridden per-project by .mcp-companion.json.
+        -- Overridden per-project by .mcp-combiner.json.
         tool_system_prompts = true,
         -- Normalize tool JSON schemas to fix providers (e.g. moonshot-ai/kimi) that reject
         -- schemas where `type` and `anyOf` coexist at the same level with a 400 error.
@@ -1996,7 +1996,7 @@ require("mcp_companion").setup({
         -- Keys are adapter names (chat.adapter.name, e.g. "moonshot-ai", "claude", "copilot_acp")
         -- or CLI agent names (e.g. "claude_code", "gemini_cli").
         -- Values override the corresponding top-level setting for sessions using that adapter/agent.
-        -- Further overridden per-project by .mcp-companion.json#/adapters/<name>.
+        -- Further overridden per-project by .mcp-combiner.json#/clients/<name>.
         adapters = {
             -- ["moonshot-ai"] = { auto_http_tools = { "github" }, auto_acp_tools = { "github" } },
             -- ["claude_code"] = { auto_cli_tools = { "github", "filesystem" } },
@@ -2068,8 +2068,8 @@ cc = { auto_http_tools = { "github", "filesystem" } }
 
 You can also hide individual servers mid-conversation with `/mcp-session` —
 see [Per-session server gating](#per-session-server-gating) below — or commit
-per-project defaults to a `.mcp-companion.json` file (see
-[Per-project defaults](#per-project-defaults-mcp-companionjson) below).
+per-project defaults to a `.mcp-combiner.json` file (see
+[Per-project defaults](#per-project-defaults-mcp-combinerjson) below).
 
 #### MCP tool availability in ACP chats
 
@@ -2098,8 +2098,8 @@ REST session API and cleaned up when the chat closes.
 **Per-session server gating** allows selectively hiding individual upstream
 MCP servers from the ACP agent mid-conversation, without affecting other open
 chats — see [Per-session server gating](#per-session-server-gating) below.
-Per-project defaults can also be checked into a `.mcp-companion.json` file
-(see [Per-project defaults](#per-project-defaults-mcp-companionjson)).
+Per-project defaults can also be checked into a `.mcp-combiner.json` file
+(see [Per-project defaults](#per-project-defaults-mcp-combinerjson)).
 
 #### MCP tool availability in CLI sessions
 
@@ -2144,9 +2144,9 @@ to the combiner's singleton endpoint (no per-token filter), so `auto_cli_tools`
 becomes informational rather than enforced.
 
 Per-session gating (`/mcp-session`), per-adapter overrides via `cc.adapters`,
-and per-project overrides via `.mcp-companion.json` all work for CLI sessions
+and per-project overrides via `.mcp-combiner.json` all work for CLI sessions
 exactly as they do for HTTP chats — the `adapters.<name>` key in
-`.mcp-companion.json` uses the CLI agent name (`agent_name` from
+`.mcp-combiner.json` uses the CLI agent name (`agent_name` from
 `config.interactions.cli.agents`).
 
 #### Per-session server gating
@@ -2182,68 +2182,52 @@ over its collections.
 
 When the chat session ends the state is automatically cleaned up.
 
-##### Per-project defaults (`.mcp-companion.json`)
+##### Per-project defaults (`.mcp-combiner.json`)
 
-The global `cc.auto_http_tools` / `cc.auto_acp_tools` / `cc.auto_cli_tools`
-settings can be overridden per-project by dropping a `.mcp-companion.json`
-file at (or above) the project's working directory. When a new session
-starts, the plugin walks upward from `vim.fn.getcwd()` looking for this
-file; if found, it controls which servers the session sees, regardless of
-the global default. The file is keyed by adapter/agent name, so a single
-file applies to HTTP chats, ACP chats, and CLI sessions alike.
+A chat's project settings for the combiner live in `.mcp-combiner.json` files (the
+combiner's `servers.json` can name others under `"projectFiles"`). When a session
+starts, the plugin walks up from `vim.fn.getcwd()` and merges every file it finds,
+outermost first, then applies the result to the chat on the combiner, so the same
+files serve Neovim, Pi, Claude Code and OpenCode. They override the global
+`cc.auto_http_tools` / `cc.auto_acp_tools` / `cc.auto_cli_tools` settings. The
+shape follows the combiner's `servers.json`:
 
-The intended workflow is "default off, opt in per project": set
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/georgeharker/mcp-combiner/main/docs/schemas/mcp-combiner.project.schema.json",
+  "servers": { "clickup": { "disabled": true } },
+  "onlyServers": ["github", "gws"],
+  "sampling": "ask",
+  "clients": { "moonshot-ai": { "onlyServers": ["github"] } }
+}
+```
+
+| Field                 | Type                 | Effect |
+| --------------------- | -------------------- | ------ |
+| `servers`             | `object`             | `{ "<server>": { "disabled": true } }` hides a server. Disables **add up** across files. (Full definitions, i.e. extra upstreams per project, aren't supported yet and are reported.) |
+| `onlyServers`         | `string[]`           | Allow list: only these servers are visible (minus any disabled). **Replaces** an allow list from an outer file. List `"neovim"` to keep the editor's own `neovim_*` tools. |
+| `sampling`            | `"yes"`/`"ask"`/`"no"` or `{"mode", "context"}` | Whether upstreams may ask the client's model to generate text. Only **narrows** the combiner's root policy (`yes` → `ask` → `no`; context only on → off). |
+| `clients`             | `object`             | Per-client overrides, applied after the top level, with the same keys. Keys are adapter names for chats (e.g. `"moonshot-ai"`, `"claude"`, `"copilot_acp"`) or CLI agent names (e.g. `"claude_code"`). |
+| `tool_system_prompts` | `boolean`            | Neovim only: override `cc.tool_system_prompts` (default `true`) for this project. |
+| `auto_approve`        | `object`             | Neovim only: per-server auto-approve overrides for in-process CodeCompanion tool calls. |
+
+The intended workflow is still "default off, opt in per project": set
 `auto_http_tools = false` (and/or `auto_acp_tools = false` /
-`auto_cli_tools = false`) globally, then list the servers each project
-actually needs.
+`auto_cli_tools = false`) globally, then list the servers each project needs in
+`onlyServers`. Server names must match your `servers.json`; unknown names are
+dropped with a warning, so a stale project file never breaks chat creation.
+Malformed JSON or schema violations log a warning and skip that file.
 
-```json
-{
-  "$schema": "https://raw.githubusercontent.com/georgeharker/mcp-combiner/main/docs/schemas/project.schema.json",
-  "allowed_servers": ["github", "gws"]
-}
-```
+The files are re-read every time a chat session starts; no Neovim reload is needed.
+The schema is published at
+[`docs/schemas/mcp-combiner.project.schema.json`](docs/schemas/mcp-combiner.project.schema.json)
+for editor autocomplete (e.g. VSCode `json.schemas`, Neovim `jsonls`).
 
-Or hide specific servers from an otherwise-default project:
-
-```json
-{
-  "$schema": "https://raw.githubusercontent.com/georgeharker/mcp-combiner/main/docs/schemas/project.schema.json",
-  "disabled_servers": ["clickup"]
-}
-```
-
-| Field                 | Type       | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| --------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `allowed_servers`     | `string[]` | Whitelist — only these servers are visible. List `"neovim"` to keep the editor's own `neovim_*` tools.                                                                                                                                                                                                                                                                                                                                         |
-| `disabled_servers`    | `string[]` | Blacklist — every other configured server is visible.                                                                                                                                                                                                                                                                                                                                                                                          |
-| `tool_system_prompts` | `boolean`  | Override the plugin-level `cc.tool_system_prompts` setting (default `true`). Set `false` here to suppress per-tool natural-language system messages just for this project.                                                                                                                                                                                                                                                                     |
-| `adapters`            | `object`   | Per-adapter server filter overrides. Keys are adapter names for chats (e.g. `"moonshot-ai"`, `"claude"`, `"copilot_acp"`) or CLI agent names (e.g. `"claude_code"`). Each value is an object with the same `allowed_servers` / `disabled_servers` shape as the top level, and overrides the top-level filter for sessions using that adapter/agent. Useful when different models need to see different server subsets within the same project. |
-
-Example with per-adapter overrides:
-
-```json
-{
-  "$schema": "https://raw.githubusercontent.com/georgeharker/mcp-combiner/main/docs/schemas/project.schema.json",
-  "allowed_servers": ["github", "gws"],
-  "adapters": {
-    "moonshot-ai": {
-      "allowed_servers": ["github"]
-    }
-  }
-}
-```
-
-The two server-list fields are mutually exclusive. Server names must match entries in
-your `servers.json` / `mcpServers` config; unknown names are dropped with a
-warning, so a stale project file never breaks chat creation. Malformed JSON
-or schema violations log a warning and fall back to the global
-`auto_*_tools` setting — they don't lock you out of MCP tools.
-
-The file is re-read every time a chat session starts; no Neovim reload is
-needed when you edit it. The schema is published at
-[`docs/schemas/project.schema.json`](docs/schemas/project.schema.json) for
-editor autocomplete (e.g., VSCode `json.schemas`, Neovim `jsonls`).
+**`.mcp-companion.json` is retired.** It is still read (keys `allowed_servers`,
+`disabled_servers`, `adapters`, with its old
+[schema](docs/schemas/project.schema.json)), with a one-time notice per file. Rename
+it to `.mcp-combiner.json` and convert the keys: `allowed_servers` → `onlyServers`,
+`disabled_servers` → `servers.<name>.disabled`, `adapters` → `clients`.
 
 ###### Saving from current session state
 
@@ -2255,16 +2239,18 @@ two surfaces snapshot it back to disk:
 - `/mcp-session-save` — slash command in a CodeCompanion chat; prompts for
   the format.
 
-The default `shortest` writes whichever list (`allowed_servers` or
-`disabled_servers`) is smaller, with a tie going to `allowed_servers` to
-match the documented "default off, opt in per project" workflow. `allowed`
-or `disabled` force a specific shape.
+The default `shortest` writes whichever list (an allow list, `onlyServers`, or
+disables) is smaller, with a tie going to the allow list to match the "default
+off, opt in per project" workflow. `allowed` or `disabled` force a specific shape.
+Only the server keys change; a file's other keys (`sampling`, `clients`, the
+Neovim keys) are kept.
 
-The save target is the existing `.mcp-companion.json` walked up from cwd if
-one exists (so a save updates the same file the chat is already reading);
-otherwise the file is created at `cwd/.mcp-companion.json`. If the existing
-file would be overwritten with different contents, the command prompts
-before writing.
+The save target is the nearest project file walked up from cwd (so a save updates
+the file the chat is already reading); otherwise `cwd/.mcp-combiner.json` is
+created. If the existing file would be overwritten with different contents, the
+command prompts before writing. The `p` toggle in `:MCPStatus` edits the nearest
+file the same way, writing a disable in a `.mcp-combiner.json` (an allow list there
+would replace the outer files' lists).
 
 ##### How it works
 
@@ -2285,8 +2271,8 @@ Filtering is enforced at two layers:
 
 The initial filter for a new chat is derived in this order of precedence:
 
-1. **`.mcp-companion.json`** found by walking up from the cwd
-   (see [Per-project defaults](#per-project-defaults-mcp-companionjson) above)
+1. **`.mcp-combiner.json`** files found by walking up from the cwd
+   (see [Per-project defaults](#per-project-defaults-mcp-combinerjson) above)
 2. **`cc.auto_http_tools`** (or `cc.auto_acp_tools` for ACP chats,
    `cc.auto_cli_tools` for CLI sessions):
    - `false` → all servers disabled on the combiner for that session
