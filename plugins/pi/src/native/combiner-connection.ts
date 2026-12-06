@@ -812,6 +812,18 @@ export class NativeCombinerConnection implements CombinerConnection {
                 throw new Error("connect superseded by a connection reset (token/config changed)")
             }
 
+            // "stateful" is the handshake only. pi-mcp has no such mode: its
+            // "auto" falls back to the stateless revision when initialize is
+            // refused (a combiner with clientProtocol "stateless"), so check what
+            // was negotiated and refuse it rather than quietly speaking 2026.
+            if ((this.conn.protocol ?? "auto") === "stateful" && client.protocolVersion === "2026-07-28") {
+                void client.close().catch(() => undefined)
+                throw new Error(
+                    'protocol is "stateful" (the handshake only), but this combiner speaks only the ' +
+                        'stateless revision (clientProtocol "stateless"); set protocol to "auto" or "stateless"',
+                )
+            }
+
             this.client = client
             // SAFETY: pi-mcp's McpClient session id lives only on concrete internals —
             // the casts read it for debug output only; unknown means "unexposed".

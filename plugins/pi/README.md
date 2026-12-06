@@ -296,7 +296,8 @@ settings file (`mcp-combiner.json`), or the combiner entry in `mcp.json`:
 `"auto"` is both: 2026 when the combiner offers it, else the handshake, and the
 handshake if a 2026 connect fails. `"stateless"` (or `"2026-07-28"`) is only 2026 (no
 fallback: it fails against a combiner that doesn't offer it). `"stateful"` is only the
-handshake. The combiner offers 2026 unless its config says
+handshake: against a combiner that speaks only 2026 (`"clientProtocol": "stateless"`)
+it fails with a message rather than falling back. The combiner offers 2026 unless its config says
 `"clientProtocol": "stateful"`.
 
 ## Sampling
