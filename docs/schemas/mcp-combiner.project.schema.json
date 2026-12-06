@@ -7,21 +7,40 @@
     "$defs": {
         "serverNames": {
             "type": "array",
-            "items": { "type": "string", "minLength": 1 },
+            "items": {
+                "type": "string",
+                "minLength": 1
+            },
             "uniqueItems": true
         },
         "sampling": {
             "description": "Whether upstreams may ask this chat's client to run its model: \"yes\" (the client answers without asking), \"ask\" (the client asks the user), \"no\" (refused at the combiner). Narrows the combiner's root policy. The object form also sets context: whether an includeContext request may add the conversation (both the root and every project layer must allow it).",
             "oneOf": [
-                { "enum": ["yes", "ask", "no"] },
+                {
+                    "enum": [
+                        "yes",
+                        "ask",
+                        "no"
+                    ]
+                },
                 {
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
-                        "mode": { "enum": ["yes", "ask", "no"] },
-                        "context": { "type": "boolean" }
+                        "mode": {
+                            "enum": [
+                                "yes",
+                                "ask",
+                                "no"
+                            ]
+                        },
+                        "context": {
+                            "type": "boolean"
+                        }
                     },
-                    "required": ["mode"]
+                    "required": [
+                        "mode"
+                    ]
                 }
             ]
         },
@@ -30,7 +49,26 @@
             "type": "object",
             "additionalProperties": {
                 "type": "object",
-                "properties": { "disabled": { "type": "boolean" } }
+                "properties": {
+                    "disabled": {
+                        "type": "boolean"
+                    }
+                },
+                "not": {
+                    "anyOf": [
+                        {
+                            "required": [
+                                "command"
+                            ]
+                        },
+                        {
+                            "required": [
+                                "url"
+                            ]
+                        }
+                    ]
+                },
+                "$comment": "Full definitions (command / url) aren't supported yet: clients report and ignore them."
             }
         },
         "autoApprove": {
@@ -38,36 +76,133 @@
             "type": "object",
             "additionalProperties": {
                 "oneOf": [
-                    { "type": "boolean" },
-                    { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true }
+                    {
+                        "type": "boolean"
+                    },
+                    {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "uniqueItems": true
+                    }
                 ]
             }
         },
         "layer": {
             "type": "object",
             "properties": {
-                "servers": { "$ref": "#/$defs/servers" },
-                "mcpServers": { "$ref": "#/$defs/servers" },
+                "servers": {
+                    "$ref": "#/$defs/servers"
+                },
+                "mcpServers": {
+                    "$ref": "#/$defs/servers"
+                },
                 "onlyServers": {
-                    "description": "Allow list: only these servers are visible (minus any disabled). Replaces an allow list inherited from an outer file. List \"neovim\" to keep the editor's own neovim_* tools.",
+                    "description": "Allow list: only these servers are visible (minus any disabled). Replaces an allow list inherited from an outer file. Other clients: list \"neovim\" to see the editor's neovim_* tools (Neovim chats keep them unless \"neovim\" is disabled).",
                     "$ref": "#/$defs/serverNames"
                 },
-                "sampling": { "$ref": "#/$defs/sampling" },
+                "sampling": {
+                    "$ref": "#/$defs/sampling"
+                },
                 "tool_system_prompts": {
                     "description": "Neovim only: add per-tool natural-language system messages (overrides cc.tool_system_prompts).",
                     "type": "boolean"
                 },
-                "auto_approve": { "$ref": "#/$defs/autoApprove" }
+                "auto_approve": {
+                    "$ref": "#/$defs/autoApprove"
+                }
+            },
+            "not": {
+                "$comment": "Keys of the old .mcp-companion.json: convert them (allowed_servers -> onlyServers, disabled_servers -> servers.<name>.disabled, adapters -> clients).",
+                "anyOf": [
+                    {
+                        "required": [
+                            "allowed_servers"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "disabled_servers"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "adapters"
+                        ]
+                    }
+                ]
+            }
+        },
+        "clientLayer": {
+            "type": "object",
+            "properties": {
+                "servers": {
+                    "$ref": "#/$defs/servers"
+                },
+                "mcpServers": {
+                    "$ref": "#/$defs/servers"
+                },
+                "onlyServers": {
+                    "description": "Allow list: only these servers are visible (minus any disabled). Replaces an allow list inherited from an outer file. Other clients: list \"neovim\" to see the editor's neovim_* tools (Neovim chats keep them unless \"neovim\" is disabled).",
+                    "$ref": "#/$defs/serverNames"
+                },
+                "sampling": {
+                    "$ref": "#/$defs/sampling"
+                }
+            },
+            "not": {
+                "anyOf": [
+                    {
+                        "required": [
+                            "allowed_servers"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "disabled_servers"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "adapters"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "clients"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "tool_system_prompts"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "auto_approve"
+                        ]
+                    }
+                ]
             }
         }
     },
-    "allOf": [{ "$ref": "#/$defs/layer" }],
+    "allOf": [
+        {
+            "$ref": "#/$defs/layer"
+        }
+    ],
     "properties": {
-        "$schema": { "type": "string" },
+        "$schema": {
+            "type": "string"
+        },
         "clients": {
-            "description": "Per-client overrides, applied after the top level: keys are client names (\"pi\", \"claude-code\", \"opencode\") or, for Neovim, adapter / agent names (e.g. \"moonshot-ai\", \"claude_code\"). Each value takes the same keys as the top level.",
+            "description": "Per-client overrides, applied after the top level: keys are client names (\"pi\", \"claude-code\", \"opencode\") or, for Neovim, adapter / agent names (e.g. \"moonshot-ai\", \"claude_code\"). Each value takes the server and sampling keys of the top level (the Neovim-only keys apply at top level only).",
             "type": "object",
-            "additionalProperties": { "$ref": "#/$defs/layer" }
+            "additionalProperties": {
+                "$ref": "#/$defs/clientLayer"
+            }
         }
     }
 }

@@ -148,6 +148,15 @@
             "start": "sub",
             "client": "pi",
             "expect": { "disable": ["github", "jina"], "only": null, "sampling": null }
+        },
+        {
+            "name": "a legacy file's allow list and disables both apply",
+            "files": {
+                ".mcp-companion.json": { "allowed_servers": ["github", "jina"], "disabled_servers": ["jina"] }
+            },
+            "start": ".",
+            "client": "pi",
+            "expect": { "disable": ["jina"], "only": ["github", "jina"], "sampling": null }
         }
     ]
 }

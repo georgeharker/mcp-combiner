@@ -429,8 +429,6 @@ export class NativeCombinerConnection implements CombinerConnection {
         return this.effectiveToken()
     }
 
-    /** The pi-mcp protocol mode for the next connect: "auto" asks the combiner
-     *  (once per combiner URL) and picks 2026-07-28 when it is offered. */
     /** Whether the combiner offers 2026-07-28, as definitely answered during the
      *  current connect (cleared at the start of each one: reconnects re-probe). */
     private discovered = new Map<string, boolean>()

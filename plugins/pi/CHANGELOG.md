@@ -34,6 +34,19 @@ entry also summarises the combiner's changes; the full list is in
   settings.
 - A server filter with both an allow list and disables shows (and sends) the
   allowed servers minus the disabled ones; it used to drop the disables.
+- `"protocol": "auto"` asks the combiner which revisions it offers on every new
+  connection (reconnects included), so a combiner restarted with another
+  `clientProtocol` is noticed; only a definite answer is remembered.
+- A chat whose token the URL carries (host-owned, or set explicitly) leaves the
+  project to the token's owner and follows the sampling policy the combiner applies
+  to that token.
+
+### Fixed
+
+- `"protocol": "stateful"` now fails against a combiner that speaks only
+  2026-07-28 instead of quietly speaking 2026 (0.28.0 documented it as handshake
+  only). To keep every client on the handshake, set `"clientProtocol": "stateful"`
+  on the combiner.
 
 ## [0.28.1-dev.1] - 2026-12-05
 

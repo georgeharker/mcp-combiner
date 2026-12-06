@@ -120,6 +120,8 @@ Pi-side knobs (see [`settings.example.json`](./settings.example.json)):
 | `mcpFooterStatus` | `"full"` | Footer text: `"full"` = `N servers enabled (M ready) · T tools`, `"compact"` = `MCP M/N`, `"off"` = none. |
 | `mcpFooterKey`    | `"mcp"`  | The `ctx.ui.setStatus` key the footer publishes under (the slot oh-my-posh-style footers aggregate).      |
 | `url`             | —        | Explicit combiner URL. Env wins.                                                                          |
+| `protocol`        | `"auto"` | MCP revision to speak to the combiner: `auto` / `stateful` / `stateless`; see [MCP 2026-07-28](#mcp-2026-07-28). |
+| `maxResultChars`  | `16384`  | Tool-result text cap; longer results keep the head and spill the rest to a `0600` temp file named in the result. |
 | `notify`          | `true`   | Surface lifecycle messages via the Pi UI.                                                                 |
 | `directTools`     | —        | Tools declared `direct`: a glob allowlist over combined tool names (`["combiner__status", "github_search_*"]`) or `"search"`; see below. |
 | `samplingModel`   | —        | `provider/id` to answer sampling requests with (default: the session's model); see [Sampling](#sampling). |
@@ -204,6 +206,8 @@ is fine). URL precedence: `MCP_COMPANION_COMBINER_URL` (host-owned) →
 | `PI_MCP_COMBINER_INSTRUCTIONS`                  | `true`            | `false` → skip the system-prompt directive.                        |
 | `PI_MCP_COMBINER_NOTIFY`                        | `true`            | `false` → don't surface messages via the Pi UI.                    |
 | `PI_MCP_COMBINER_SAMPLING_MODEL`                | _(settings)_      | `provider/id` to sample with (default: the session's model).       |
+| `PI_MCP_COMBINER_PROTOCOL`                      | _(settings)_      | `auto` / `stateful` / `stateless` (see MCP 2026-07-28).            |
+| `PI_MCP_COMBINER_MAX_RESULT_CHARS`              | _(settings)_      | Tool-result text cap before spilling to a file.                    |
 | `SHAREDSERVER_BIN` / `SHAREDSERVER_LOCKDIR`     | _(auto)_          | `sharedserver` binary / lock dir.                                  |
 
 `servers.json` auto-probe: `$PI_MCP_COMBINER_CONFIG` →
@@ -286,7 +290,8 @@ group. Keys: `↑↓/jk` move · `enter` expand/copy · `e` enable/disable · `c
 ## MCP 2026-07-28
 
 By default (`"protocol": "auto"`) the extension asks the combiner which revisions it
-offers (one `server/discover` request, once per combiner URL) and speaks the stateless
+offers (one `server/discover` request per connection, so a combiner restarted with another
+`clientProtocol` is noticed) and speaks the stateless
 2026-07-28 revision when it is offered, the `initialize` handshake otherwise. On 2026,
 mid-call questions are answered inside the call, changes arrive on
 `subscriptions/listen`, and `skills/list` is available.
@@ -316,11 +321,13 @@ before the extension hears of it, and cuts `includeContext` unless context is
 allowed. For this chat, the extension then:
 
 - `yes`: answers without a dialog (logged);
-- `ask`: confirms the request, then the reply before it is sent;
+- `ask`: confirms the request, then the reply before it is sent; a session with no
+  dialog UI (print mode, RPC) declines;
 - with context allowed and asked for: adds the recent conversation (text only) to
   the system prompt.
 
-The model is `samplingModel` from the Pi settings file, or the session's model. The
+The model is `samplingModel` from the Pi settings file, or the session's model (an
+unknown `samplingModel` falls back to it, with a warning in the log). The
 dialog names who is asking: the upstream server on the handshake revision (the
 combiner tags it), or the tool call the request arrived in on 2026-07-28 (whose wire
 format has no room for the tag). `modelPreferences` hints are advisory and not

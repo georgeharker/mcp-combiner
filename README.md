@@ -113,8 +113,8 @@ mcp-combiner session disable <server> --token <uuid>     # a server off for one 
 mcp-combiner session allow --servers a,b --token <uuid>  # allow-list for one chat
 mcp-combiner session enable-collection <name> --token <uuid>  # a collection on for one chat
 mcp-combiner session reset-collection <name> --token <uuid>   # back to the combiner's setting
-mcp-combiner project show [--dir <folder>]               # what the project files add up to
-mcp-combiner project apply --token <uuid> --dir <folder> # apply them to one chat
+mcp-combiner project show [--dir <folder>] [--client <name>]  # what the project files add up to
+mcp-combiner project apply --token <uuid> --dir <folder> [--client <name>]  # apply them to one chat
 ```
 
 #### Process lifecycle: `start` / `stop` / `restart`
@@ -380,8 +380,8 @@ stands alone; a server that keeps state takes an explicit session id on its tool
 - `auto` (default): before mounting the server, the combiner asks it
   (`server/discover`). A server that lists 2026-07-28 is treated as handling its
   own sessions and is spoken to on that revision over one shared connection —
-  `isolate` is ignored for it. Servers that can't be asked here (stdio,
-  OAuth-protected, unreachable at startup) use the handshake.
+  `isolate` is ignored for it. Servers that can't be asked here (stdio, SSE, servers
+  with `auth` (OAuth or bearer), unreachable at startup) use the handshake.
 - `stateful`: always the `initialize` handshake. **Use this for a server that
   answers discover with 2026 but still keeps per-connection state** — every server
   built on mcp 2 answers that way unless it pins itself to the handshake.
@@ -447,6 +447,9 @@ answer. Not bridged: a server-initiated request a handshake upstream sends
 outside any request (e.g. a `roots/list` after a roots change) has no 2026
 request to ride on.
 
+Changing `clientProtocol` needs `mcp-combiner restart`; a reload reports it but
+keeps the running setting.
+
 ### Sampling and project files
 
 #### Sampling
@@ -482,9 +485,11 @@ is forwarded with `"none"`, so the server sees only its own messages.
   (dialogs, model choice: see its [README](plugins/pi/README.md#sampling)). Another
   client answers only if its MCP client supports sampling; if it doesn't, the upstream
   gets a clear "this client doesn't support sampling" error.
-- **Changes:** `combiner__reload_config` (or `mcp-combiner reload`) applies a changed
-  `"sampling"` or `"projectFiles"` at once; a restart through the handover keeps each
-  chat's project setting.
+- **Changes:** after `combiner__reload_config` (or `mcp-combiner reload`) the combiner
+  enforces a changed `"sampling"` at once (a `"no"`, and context); Pi's dialogs follow
+  at its next session start. A changed `"projectFiles"` applies to chats started
+  afterwards (Neovim: after restarting Neovim). A restart through the handover keeps
+  each chat's project setting.
 
 #### Project files
 
@@ -495,6 +500,7 @@ for this.
 
 ```jsonc
 // .mcp-combiner.json at (or above) the project folder
+// (comments here are for illustration: the file is plain JSON)
 {
   "servers": { "jina": { "disabled": true } },         // this server off
   "onlyServers": ["github", "cribsheet"],               // or: only these on
@@ -512,7 +518,7 @@ filesystem root, reading every file named in `"projectFiles"` (default
 | ------ | ------ |
 | Pi | the session's working folder (a worktree subagent uses its worktree), at every session start |
 | Neovim | `vim.fn.getcwd()` (the window's cwd) when the chat is created |
-| Claude Code | the SessionStart hook's `cwd` (else `$CLAUDE_PROJECT_DIR`, else `$PWD`) |
+| Claude Code | the SessionStart hook's `cwd` (read with `jq`; without it, or if absent: `$CLAUDE_PROJECT_DIR`, else `$PWD`) |
 | OpenCode | the plugin's `directory` (OpenCode's project folder) |
 
 The client sends the result on the chat's filter call, and the combiner enforces it
@@ -538,13 +544,14 @@ server definitions in a project file (extra upstreams for a project) aren't supp
 yet and are reported. Schema:
 [`docs/schemas/mcp-combiner.project.schema.json`](docs/schemas/mcp-combiner.project.schema.json).
 
-**Checking what applies.** `mcp-combiner project show --dir <folder>` prints the files
-found and what they add up to, with any warnings;
+**Checking what applies.** `mcp-combiner project show --dir <folder> --client <name>`
+prints the files found and what they add up to, with any warnings (without
+`--client`, no `clients.<name>` section is applied);
 `mcp-combiner session status --token <chat token>` shows what the combiner applies to a
 chat, including its effective `sampling`.
 
 `.mcp-companion.json` (the Neovim plugin's old name, with keys `allowed_servers`,
-`disabled_servers` and `adapters`) is still read, with a one-time notice per file.
+`disabled_servers` and `adapters`) is still read, with a notice (Neovim: once per file).
 Rename it to `.mcp-combiner.json` and convert the keys: `allowed_servers` →
 `onlyServers`, `disabled_servers` → `servers.<name>.disabled`, `adapters` → `clients`.
 
@@ -1964,7 +1971,8 @@ narrowest scope:
 
 A server hidden by the project file shows `[project off]`; one hidden by a
 session toggle shows `[session off]`. The same key that hid it (`p` or `S`)
-restores it. `S` requires `:MCPStatus` to have been opened from a
+restores it. `p` edits only the nearest project file, so it can't re-show a server
+that an outer file hides (disables add up); edit that file instead. `S` requires `:MCPStatus` to have been opened from a
 CodeCompanion chat buffer (so it knows which chat to scope the toggle to).
 
 ### Logging
@@ -2083,7 +2091,8 @@ require("mcp_companion").setup({
         -- The CLI agent connects back to the combiner via its own MCP config; this controls which
         -- servers the combiner exposes on the per-session token.
         -- true (default): all servers visible to the CLI session
-        -- false or {}: no servers visible (per-token filter set to empty)
+        -- false or {}: no servers visible (per-token filter set to empty;
+        --   the editor's own neovim_* tools stay unless a project disables "neovim")
         -- string[]: only the named servers, e.g. {"github"}
         auto_cli_tools = true,
         -- Whether to add per-tool natural-language system messages alongside the tools array.
@@ -2156,7 +2165,8 @@ When using a standard HTTP/LLM adapter (not ACP), MCP tools are available via
 With `cc.auto_http_tools = true` (the default), `@mcp-combiner` is added
 automatically to every new chat and all servers are enabled on the combiner for
 that session. With `false`, no tool groups are added and all servers are
-disabled on the combiner — use `/mcp-session` or type `@mcp__<server>` manually
+disabled on the combiner (the editor's own `neovim_*` tools stay unless a project
+file disables `"neovim"`) — use `/mcp-session` or type `@mcp__<server>` manually
 to enable tools on demand.
 
 ```lua
@@ -2188,7 +2198,7 @@ agents:
 ```lua
 cc = {
   auto_acp_tools = true,                          -- (default) all servers visible
-  auto_acp_tools = false,                         -- combiner injected, but no servers enabled by default
+  auto_acp_tools = false,                         -- combiner injected, no servers enabled (neovim_* tools stay)
   auto_acp_tools = {},                            -- same as false
   auto_acp_tools = { "github", "filesystem" },    -- only these servers visible
 }
@@ -2228,7 +2238,7 @@ distinct from both HTTP CC chats and ACP CC chats:
 ```lua
 cc = {
   auto_cli_tools = true,                          -- (default) all servers visible
-  auto_cli_tools = false,                         -- per-token filter set to empty
+  auto_cli_tools = false,                         -- per-token filter set to empty (neovim_* tools stay)
   auto_cli_tools = {},                            -- same as false
   auto_cli_tools = { "github", "filesystem" },    -- only these servers visible
 }
@@ -2249,7 +2259,7 @@ becomes informational rather than enforced.
 
 Per-session gating (`/mcp-session`), per-adapter overrides via `cc.adapters`,
 and per-project overrides via `.mcp-combiner.json` all work for CLI sessions
-exactly as they do for HTTP chats — the `adapters.<name>` key in
+exactly as they do for HTTP chats — the `clients.<name>` key in
 `.mcp-combiner.json` uses the CLI agent name (`agent_name` from
 `config.interactions.cli.agents`).
 
@@ -2311,7 +2321,7 @@ shape follows the combiner's `servers.json`:
 | `servers`             | `object`             | `{ "<server>": { "disabled": true } }` hides a server. Disables **add up** across files. (Full definitions, i.e. extra upstreams per project, aren't supported yet and are reported.) |
 | `onlyServers`         | `string[]`           | Allow list: only these servers are visible (minus any disabled). **Replaces** an allow list from an outer file. Neovim chats keep the editor's own `neovim_*` tools unless the file disables `"neovim"`; other clients see them only if `"neovim"` is listed. |
 | `sampling`            | `"yes"`/`"ask"`/`"no"` or `{"mode", "context"}` | Whether upstreams may ask the client's model to generate text. Only **narrows** the combiner's root policy (`yes` → `ask` → `no`; context only on → off). |
-| `clients`             | `object`             | Per-client overrides, applied after the top level, with the same keys. Keys are adapter names for chats (e.g. `"moonshot-ai"`, `"claude"`, `"copilot_acp"`) or CLI agent names (e.g. `"claude_code"`). |
+| `clients`             | `object`             | Per-client overrides, applied right after that file's top level, with the same server and sampling keys (the Neovim-only keys below apply at top level only). Keys are adapter names for chats (e.g. `"moonshot-ai"`, `"claude"`, `"copilot_acp"`) or CLI agent names (e.g. `"claude_code"`). |
 | `tool_system_prompts` | `boolean`            | Neovim only: override `cc.tool_system_prompts` (default `true`) for this project. |
 | `auto_approve`        | `object`             | Neovim only: per-server auto-approve overrides for in-process CodeCompanion tool calls. |
 
@@ -2320,7 +2330,9 @@ The intended workflow is still "default off, opt in per project": set
 `auto_cli_tools = false`) globally, then list the servers each project needs in
 `onlyServers`. Server names must match your `servers.json`; unknown names are
 dropped with a warning, so a stale project file never breaks chat creation.
-Malformed JSON or schema violations log a warning and skip that file.
+Malformed JSON skips that file with a warning; a key that can't be read is reported
+and skipped while the rest of the file applies (an unreadable `sampling` counts as
+`"no"`).
 
 The files are re-read every time a chat session starts; no Neovim reload is needed.
 The schema is published at
@@ -2379,7 +2391,8 @@ The initial filter for a new chat is derived in this order of precedence:
    (see [Per-project defaults](#per-project-defaults-mcp-combinerjson) above)
 2. **`cc.auto_http_tools`** (or `cc.auto_acp_tools` for ACP chats,
    `cc.auto_cli_tools` for CLI sessions):
-   - `false` → all servers disabled on the combiner for that session
+   - `false` → all servers disabled on the combiner for that session (the
+     editor's own `neovim_*` tools stay unless a project file disables `"neovim"`)
    - `{"github"}` → only `github` enabled; all others disabled
    - `true` → no filter; all servers enabled
 

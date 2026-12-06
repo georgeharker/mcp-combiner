@@ -168,9 +168,8 @@ local function validate_legacy(raw)
     local allowed = raw.allowed_servers
     local disabled = raw.disabled_servers
 
-    if allowed ~= nil and disabled ~= nil then
-        return nil, "allowed_servers and disabled_servers are mutually exclusive"
-    end
+    -- Both together: the allow list minus the disables (as the other readers and
+    -- the current format do).
 
     local function check_string_list(value, field)
         if type(value) ~= "table" then
@@ -237,10 +236,6 @@ local function validate_legacy(raw)
             end
             local a_allowed = acfg.allowed_servers
             local a_disabled = acfg.disabled_servers
-            if a_allowed ~= nil and a_disabled ~= nil then
-                return nil,
-                    "adapters." .. adapter_name .. ": allowed_servers and disabled_servers are mutually exclusive"
-            end
             if a_allowed ~= nil then
                 local err = check_string_list(a_allowed, "adapters." .. adapter_name .. ".allowed_servers")
                 if err then
@@ -958,27 +953,33 @@ function M.save(opts)
         existing = fd:read("*a")
         fd:close()
     end
+    -- Change only the server keys and keep the rest of the file (sampling,
+    -- clients, the Neovim keys, a legacy file's adapters, extra fields).
+    local doc = {}
+    if existing and existing:match("%S") then
+        local ok, decoded = pcall(vim.json.decode, existing)
+        if not ok or type(decoded) ~= "table" or (vim.islist(decoded) and next(decoded) ~= nil) then
+            -- Never overwrite a file we can't read: its other keys would be lost.
+            return {
+                action = "refused",
+                path = path,
+                payload = payload,
+                existing = existing,
+                reason = path .. " isn't valid JSON (fix it first; it was not changed)",
+            }
+        end
+        doc = decoded
+    end
     local contents
     if is_legacy(path) then
-        contents = M.encode(payload)
-    else
-        -- .mcp-combiner.json: change only the server keys, keep the rest
-        -- (sampling, clients, the Neovim keys, extra fields).
-        local doc = {}
-        if existing and existing:match("%S") then
-            local ok, decoded = pcall(vim.json.decode, existing)
-            if not ok or type(decoded) ~= "table" or (vim.islist(decoded) and next(decoded) ~= nil) then
-                -- Never overwrite a file we can't read: its other keys would be lost.
-                return {
-                    action = "refused",
-                    path = path,
-                    payload = payload,
-                    existing = existing,
-                    reason = path .. " isn't valid JSON (fix it first; it was not changed)",
-                }
-            end
-            doc = decoded
+        if next(doc) == nil then
+            contents = M.encode(payload)
+        else
+            doc.allowed_servers = payload.allowed_servers
+            doc.disabled_servers = payload.disabled_servers
+            contents = M.encode_doc(doc, nil, true) .. "\n"
         end
+    else
         contents = M.encode_doc(M.apply_payload(doc, payload), nil, true) .. "\n"
     end
 

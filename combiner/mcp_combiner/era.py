@@ -11,11 +11,12 @@ The combiner translates between the eras for a new-revision client (design:
 "Support both MCP eras downstream"): ``subscriptions/listen`` streams per chat
 (:mod:`mcp_combiner.listen`), consent and restart prompts as
 ``InputRequiredResult``, and every kind of upstream input ask bridged both ways
-(:mod:`mcp_combiner.asks`, :mod:`mcp_combiner.heldcalls`). It is still offered
-only on request: by default the HTTP app answers ``server/discover`` with no
-supported versions, so a client that probes (Claude Code does) falls back to
-the handshake. ``"clientProtocol": "auto"`` in the config, or
-``MCP_COMBINER_CLIENT_PROTOCOL=auto``, lifts the pin.
+(:mod:`mcp_combiner.asks`, :mod:`mcp_combiner.heldcalls`). By default
+(``"clientProtocol": "auto"``) both revisions are offered. ``"stateful"`` (or
+``MCP_COMBINER_CLIENT_PROTOCOL=stateful``) pins the HTTP app to the handshake:
+``server/discover`` lists no supported versions, so a client that probes falls
+back to ``initialize``. ``"stateless"`` offers only 2026-07-28 and refuses
+``initialize``.
 
 Only the HTTP app is pinned: on an in-memory transport one duplex stream would
 carry both the probe and the session, and the probe opens a new-era connection
@@ -85,8 +86,8 @@ def pin_handshake_era(combiner: FastMCP[Any], *, force: bool = False) -> None:
     """
     if offers_2026_era() and not force:
         logger.warning(
-            "offering the 2026-07-28 revision to clients (%s=auto, or clientProtocol: auto)",
-            CLIENT_PROTOCOL_ENV,
+            "offering the 2026-07-28 revision to clients (clientProtocol: %s)",
+            client_protocol(),
         )
         return
     combiner._mcp_server.add_request_handler(

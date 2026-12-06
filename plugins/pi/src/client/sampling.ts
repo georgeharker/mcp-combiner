@@ -8,14 +8,17 @@
 // pi-mcp routes both the handshake revision's server request and the stateless
 // revision's mid-call input request here.
 //
-// The spec asks for a human in the loop. Settings decide how much:
+// The spec asks for a human in the loop. Whether and how much is the combiner's
+// sampling policy for the chat (yes/ask/no, mapped here to auto/ask/off):
 //   approval "ask"  (default) confirm the request, then the reply before it goes back
 //            "auto" run without dialogs (logged)
-//            "off"  sampling isn't offered at all (the capability isn't declared)
+//            "off"  refuse (the combiner normally refuses first; the capability
+//                   is always declared, since the policy can change per chat)
 //   context  false (default) `includeContext` is ignored: the server sees only its
 //            own messages. true: "thisServer" / "allServers" add the session's
 //            recent conversation (text only) to the system prompt.
-//   model    "provider/id" to sample with; default: the session's current model.
+//   model    "provider/id" to sample with (the samplingModel setting); default:
+//            the session's current model.
 // Model hints in `modelPreferences` are advisory and not followed: a server
 // should not pick what the user pays for.
 

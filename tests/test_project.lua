@@ -125,12 +125,15 @@ test("resolve: parses disabled_servers list", function()
     end)
 end)
 
-test("resolve: rejects mutually-exclusive fields, returns nil + warns", function()
+test("resolve: a legacy allow list and disables both apply", function()
     with_tempdir(function(tmp)
-        write_file(tmp .. "/.mcp-companion.json", '{"allowed_servers": ["a"], "disabled_servers": ["b"]}')
+        write_file(tmp .. "/.mcp-companion.json", '{"allowed_servers": ["a", "b"], "disabled_servers": ["b"]}')
         local cfg = project.resolve(tmp)
-        assert_eq(cfg, nil, "should reject conflicting fields")
-        assert_eq(#_captured_warns >= 1, true, "should warn")
+        assert_eq(cfg ~= nil, true, "the file is read")
+        local off = project.project_disabled_set(cfg, { "a", "b", "c" })
+        assert_eq(off.a, nil, "a is allowed")
+        assert_eq(off.b, true, "b is disabled")
+        assert_eq(off.c, true, "c isn't allowed")
     end)
 end)
 
@@ -359,6 +362,47 @@ test("save: writes new file when none exists", function()
         f:close()
         local parsed = vim.json.decode(body)
         assert_list_eq(parsed.disabled_servers, { "clickup" })
+    end)
+end)
+
+test("save: a legacy file keeps its other keys", function()
+    with_tempdir(function(tmp)
+        local target = tmp .. "/.mcp-companion.json"
+        write_file(
+            target,
+            '{"allowed_servers": ["github"], "auto_approve": {"github": true}, '
+                .. '"tool_system_prompts": false, "adapters": {"claude": {"allowed_servers": ["gws"]}}}'
+        )
+        local result = project.save({
+            disabled = { "clickup" },
+            known_servers = { "github", "gws", "clickup" },
+            format = "disabled",
+            path = target,
+            force = true,
+        })
+        assert_eq(result.action, "wrote")
+        local f = io.open(target, "r")
+        local parsed = vim.json.decode(f:read("*a"))
+        f:close()
+        assert_list_eq(parsed.disabled_servers, { "clickup" })
+        assert_eq(parsed.allowed_servers, nil, "the other server key is replaced")
+        assert_eq(parsed.auto_approve.github, true)
+        assert_eq(parsed.tool_system_prompts, false)
+        assert_list_eq(parsed.adapters.claude.allowed_servers, { "gws" })
+    end)
+end)
+
+test("save: refuses a legacy file it can't read", function()
+    with_tempdir(function(tmp)
+        local target = tmp .. "/.mcp-companion.json"
+        write_file(target, "garbage{")
+        local result = project.save({
+            disabled = { "clickup" },
+            known_servers = { "github", "clickup" },
+            path = target,
+            force = true,
+        })
+        assert_eq(result.action, "refused")
     end)
 end)
 

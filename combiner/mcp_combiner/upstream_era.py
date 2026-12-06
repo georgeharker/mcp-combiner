@@ -6,11 +6,12 @@ default: before the server is mounted, :func:`resolve` probes its
 handle its own sessions (explicit session ids on its stateful tools — the
 model passes them), so the combiner connects to it on that revision over one
 shared connection and does not isolate it. Every other server — and every
-server that can't be probed here (stdio, OAuth-protected, unreachable) — gets
+server that can't be probed here (stdio, SSE, any ``auth``, unreachable) — gets
 the stateful ``initialize`` handshake, with isolation and resume as configured.
-``"legacy"`` / ``"2026"`` force the choice: every mcp 2 server answers discover
-with 2026 by default, so a server that still keeps per-connection state must be
-pinned to ``"legacy"`` (or pin itself, as cribsheet does).
+``"stateful"`` / ``"stateless"`` force the choice (the 0.27 names ``"legacy"`` /
+``"2026"`` are still read): every mcp 2 server answers discover with 2026 by
+default, so a server that still keeps per-connection state must be pinned to
+``"stateful"`` (or pin itself, as cribsheet does).
 """
 
 from __future__ import annotations
@@ -81,7 +82,7 @@ async def resolve(name: str, srv: ServerConfig) -> Era:
     if era == "2026" and srv.isolate:
         logger.warning(
             "Upstream '%s' speaks the 2026-07-28 revision: it handles its own sessions, "
-            "so isolate is ignored (set protocol: legacy to keep per-chat sessions)",
+            "so isolate is ignored (set protocol: stateful to keep per-chat sessions)",
             name,
         )
     if era == "2026":

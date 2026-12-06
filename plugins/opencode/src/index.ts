@@ -650,6 +650,14 @@ const McpCombinerPlugin: Plugin = async ({ client, directory }, options) => {
     const env: NodeJS.ProcessEnv = { ...process.env }
     if (opts.lockdir) env.SHAREDSERVER_LOCKDIR = opts.lockdir
 
+    // Only for our own chat token (the default URL): a host-owned or explicit URL
+    // carries someone else's token, and its owner applies the project.
+    const applyOwnProject = (command: Command | undefined) => {
+        if (url.endsWith(`/mcp/${instanceToken}`) && directory) {
+            applyProjectInBackground(url, instanceToken, directory, command, env, log)
+        }
+    }
+
     // The process half — skipped when the host owns the combiner or manage=false.
     const manage = opts.manage !== false
     if (hostOwnedUrl) {
@@ -662,6 +670,7 @@ const McpCombinerPlugin: Plugin = async ({ client, directory }, options) => {
         log("info", `manage=false; registering ${url} only (assuming the combiner is started elsewhere)`)
         scheduleMcpHealthCheck(client, mcpName, log, toast, 5000)
         if (opts.skills !== false) syncSkillsInBackground(url, undefined, env, log)
+        applyOwnProject(undefined)
         return hooks
     }
 
@@ -778,11 +787,7 @@ const McpCombinerPlugin: Plugin = async ({ client, directory }, options) => {
     scheduleProcessHealthCheck(binary, name, env, log, toast, 2500)
     scheduleMcpHealthCheck(client, mcpName, log, toast, 5000)
     if (opts.skills !== false) syncSkillsInBackground(url, combiner, env, log)
-    // Only for our own chat token (the default URL): a host-owned or explicit URL
-    // carries someone else's token, and its owner applies the project.
-    if (url.endsWith(`/mcp/${instanceToken}`) && directory) {
-        applyProjectInBackground(url, instanceToken, directory, combiner, env, log)
-    }
+    applyOwnProject(combiner)
     return hooks
 }
 
