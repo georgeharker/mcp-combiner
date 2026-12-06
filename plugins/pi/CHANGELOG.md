@@ -6,7 +6,7 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
-## [Unreleased]
+## [0.28.1-dev.2] - 2026-12-05
 
 ### Added
 
@@ -40,6 +40,8 @@ entry also summarises the combiner's changes; the full list is in
 - A chat whose token the URL carries (host-owned, or set explicitly) leaves the
   project to the token's owner and follows the sampling policy the combiner applies
   to that token.
+- An empty allow list hides every server everywhere (tool proxy, panel, resources,
+  the filter sent to the combiner).
 
 ### Fixed
 

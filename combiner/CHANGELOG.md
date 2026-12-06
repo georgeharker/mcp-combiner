@@ -4,7 +4,7 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
-## [Unreleased]
+## [0.28.1-dev.2] — 2026-12-05
 
 ### Added
 
@@ -39,6 +39,33 @@ tagged `vX.Y.Z`.
 - An allow list hides the virtual `neovim` server unless it lists it (0.28.1-dev.1).
   Allow lists the Neovim plugin sends keep it automatically, unless the project
   disables `"neovim"`.
+- Neovim: a legacy `.mcp-companion.json` with both `allowed_servers` and
+  `disabled_servers` applies the allow list minus the disables (it was rejected
+  whole), as the other readers do.
+- `"clientProtocol": "stateless"` also says how to keep every client on the
+  handshake: set `"stateful"` here rather than per client. Changing it needs a
+  restart; a reload reports it.
+
+### Fixed
+
+- 2026-07-28: an upstream question during a held tool call is matched to its own
+  call, not just (chat token, request id), so two tokenless chats (or a reconnected
+  client) reusing a request id can't receive each other's question; a client's
+  cancel now cancels the held upstream call.
+- `"clientProtocol": "stateless"` no longer locks out the combiner's own widget
+  host and `mcp-combiner` control commands.
+- The session -> chat map stays bounded under 2026 traffic (one id per request)
+  without dropping idle handshake chats.
+- The per-chat filter route validates every field before writing anything; a bad
+  field is a 400 that changes nothing.
+- A reload that only changes collections is applied (it was dropped), as are
+  `"sampling"` and `"projectFiles"`; a handover keeps each chat's sampling.
+- Neovim: saving to a legacy `.mcp-companion.json` keeps its other keys
+  (`auto_approve`, `tool_system_prompts`, `adapters`), and a save never overwrites
+  a file it can't parse.
+- Claude Code: the SessionStart hook applies project files to the chat's real
+  token (`cc-<session id>`, or `MCP_COMBINER_CC_TOKEN`).
+- OpenCode: `manage: false` applies project files too.
 
 ## [0.28.1-dev.1] — 2026-12-05
 
