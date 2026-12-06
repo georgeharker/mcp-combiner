@@ -26,6 +26,7 @@ project:
   # $schema URLs; ship it with the site so the relative link resolves.
   resources:
     - docs/schemas/project.schema.json
+    - docs/schemas/mcp-combiner.project.schema.json
     - docs/assets/logo.svg
     - docs/assets/architecture.svg
     - docs/assets/internals.svg

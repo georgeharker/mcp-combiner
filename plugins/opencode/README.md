@@ -109,6 +109,17 @@ In priority order: `command` option → `$OPENCODE_MCP_COMBINER_COMMAND`
 `~/.cache/secrets/<user>.mcpservers.json` →
 `~/.config/mcp-combiner/servers.json` → `~/.config/mcp/servers.json`.
 
+## Project files
+
+At startup the plugin applies this instance's project files (`.mcp-combiner.json`, or
+the names in the combiner's `"projectFiles"`, walked up from OpenCode's `directory`) to
+its chat on the combiner: servers off or on, and the project's sampling setting. It
+runs `mcp-combiner project apply --client opencode` in the background once the
+combiner answers, logging to `$XDG_STATE_HOME/mcp-combiner/project-apply.log`, and only
+for its own chat token (a host-owned or explicit `url` belongs to whoever owns that
+token). `clients.opencode` in a project file applies to OpenCode only. See the
+README's [Sampling and project files](../../README.md#sampling-and-project-files).
+
 ## Host-owned mode
 
 If **`$MCP_COMPANION_COMBINER_URL`** is set, an editor/host (e.g. Neovim) already

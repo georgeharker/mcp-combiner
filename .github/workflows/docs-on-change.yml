@@ -14,6 +14,7 @@ on:
       - "plugins/pi/docs/adapter-design.md" # render-listed (README-linked)
       - "plugins/pi/docs/call-chain.md" # render-listed (README-linked)
       - "docs/schemas/project.schema.json"
+      - "docs/schemas/mcp-combiner.project.schema.json"
       - "_quarto.yml"
       - ".github/workflows/docs-on-change.yml"
 

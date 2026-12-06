@@ -433,7 +433,8 @@ Upstreams on the handshake push over their session as before.
 
 The combiner offers its clients both revisions, and each client picks:
 top-level `"clientProtocol"` is `"auto"` by default. `"stateful"` offers only the
-`initialize` handshake; `"stateless"` (or `"2026-07-28"`) offers only 2026-07-28 and
+`initialize` handshake (the way to keep every client off 2026-07-28: set it here
+rather than in each client); `"stateless"` (or `"2026-07-28"`) offers only 2026-07-28 and
 refuses `initialize`, which cuts off handshake-only clients such as the Neovim plugin
 and OpenCode (`MCP_COMBINER_CLIENT_PROTOCOL=auto|stateful|stateless` overrides the
 config). Claude Code and the Pi extension pick 2026-07-28 when it is offered; a client
@@ -448,9 +449,13 @@ request to ride on.
 
 ### Sampling and project files
 
-**Sampling** is an upstream asking a chat's *client* to run its model
-(`sampling/createMessage`). Top-level `"sampling"` in `servers.json` decides whether
-that may happen:
+#### Sampling
+
+**Sampling** is an upstream server asking a chat's *client* to run the client's model
+(`sampling/createMessage`): the server sends messages, an optional system prompt and
+`maxTokens` (and optionally tools the model may call), and the client returns the
+model's reply. It runs on the client's provider and account, so the combiner decides
+whether it may happen at all, with top-level `"sampling"` in `servers.json`:
 
 ```jsonc
 {
@@ -460,37 +465,88 @@ that may happen:
 }
 ```
 
-| `mode` | |
-| ------ | - |
-| `"yes"` | forwarded; the client answers without asking (if it supports sampling) |
-| `"ask"` (default) | forwarded; the client asks the user |
-| `"no"` | refused here, before the client hears of it |
+| `mode` | what happens to an upstream's sampling request |
+| ------ | ---------------------------------------------- |
+| `"yes"` | forwarded; the client answers without asking you |
+| `"ask"` (default) | forwarded; the client asks you first (Pi: the request, then the reply) |
+| `"no"` | refused by the combiner; the client never hears of it |
 
-`context` (default `false`): whether a request's `includeContext` (the client's
-conversation) may reach the client; otherwise it is forwarded as `"none"`.
+`"context"` (default `false`): whether a request's `includeContext` (asking for the
+client's own conversation) may reach the client. When it isn't allowed the request
+is forwarded with `"none"`, so the server sees only its own messages.
 
-**Project files** narrow the combiner's settings for chats in a project. Clients walk
-up from a chat's folder for the files `"projectFiles"` names (default
-`.mcp-combiner.json`), merge them outermost first, and apply the result to that chat
-(the per-chat filter call), so one file serves every client: the Pi extension and the
-Neovim plugin in-process, the Claude Code hook and the OpenCode plugin through
-`mcp-combiner project apply`. A project file is shaped like `servers.json`:
+- **Per chat:** a chat's [project files](#project-files) can only narrow this
+  (`yes` → `ask` → `no`, context on → off). The combiner applies the narrower of the
+  two for that chat; other chats are unaffected.
+- **Which clients answer:** the Pi extension does, on both protocol revisions
+  (dialogs, model choice: see its [README](plugins/pi/README.md#sampling)). Another
+  client answers only if its MCP client supports sampling; if it doesn't, the upstream
+  gets a clear "this client doesn't support sampling" error.
+- **Changes:** `combiner__reload_config` (or `mcp-combiner reload`) applies a changed
+  `"sampling"` or `"projectFiles"` at once; a restart through the handover keeps each
+  chat's project setting.
+
+#### Project files
+
+Project files narrow the combiner's settings for the chats in a project: servers off
+or on, and the sampling policy. They are the combiner's own files, so one file serves
+every client and harness config files (`.mcp.json`, `.pi/mcp.json`) are never read
+for this.
 
 ```jsonc
+// .mcp-combiner.json at (or above) the project folder
 {
-  "servers": { "jina": { "disabled": true } },   // disables add up across files
-  "onlyServers": ["github", "cribsheet"],         // allow list: replaces an inherited one
-  "sampling": "no",                               // narrows the root policy
-  "clients": { "claude-code": { "sampling": "ask" } }  // per-client overrides
+  "servers": { "jina": { "disabled": true } },         // this server off
+  "onlyServers": ["github", "cribsheet"],               // or: only these on
+  "sampling": "no",                                     // narrows the root policy
+  "clients": { "claude-code": { "sampling": "ask" } }   // per-client overrides
 }
 ```
 
-A project can only **narrow**: sampling goes `yes` → `ask` → `no` and context only
-on → off, and the combiner applies the narrower of the project's setting and its
-own, for that chat only. Full server definitions in a project file (extra upstreams
-for a project) aren't supported yet and are reported. Schema:
+**Where they are read from.** Each client walks up from the chat's folder to the
+filesystem root, reading every file named in `"projectFiles"` (default
+`.mcp-combiner.json`), and merges them outermost first. Your home folder counts too, so
+`~/.mcp-combiner.json` acts as a user-wide layer. The chat's folder is:
+
+| client | folder |
+| ------ | ------ |
+| Pi | the session's working folder (a worktree subagent uses its worktree), at every session start |
+| Neovim | `vim.fn.getcwd()` (the window's cwd) when the chat is created |
+| Claude Code | the SessionStart hook's `cwd` (else `$CLAUDE_PROJECT_DIR`, else `$PWD`) |
+| OpenCode | the plugin's `directory` (OpenCode's project folder) |
+
+The client sends the result on the chat's filter call, and the combiner enforces it
+for that chat only. Pi and Neovim do this in-process; the Claude Code hook and the
+OpenCode plugin run `mcp-combiner project apply` in the background (output in
+`$XDG_STATE_HOME/mcp-combiner/project-apply.log`). A chat started under a host (for
+example an agent launched by Neovim) uses the host's chat, so the host's folder
+applies.
+
+**How layers combine:**
+
+| key | rule |
+| --- | ---- |
+| `servers.<name>.disabled: true` | disables add up across files |
+| `onlyServers` | an allow list (minus anything disabled); an inner file's list replaces an outer one; `[]` means every server off |
+| `sampling` | `"yes"` / `"ask"` / `"no"` or `{"mode", "context"}`; can only narrow. A value that can't be read counts as `"no"`, so a typo never widens what a project allows |
+| `clients.<name>` | the same keys, applied right after that file's own top level, for one client. Names: `pi`, `claude-code`, `opencode`, and for Neovim the adapter or agent name (e.g. `"claude"`, `"copilot_acp"`, `"claude_code"`) |
+
+A key that can't be read is reported and skipped; the rest of the file still applies.
+Neovim chats keep the editor's own `neovim_*` tools under an allow list unless the
+file disables `"neovim"`; other clients see them only if `"neovim"` is listed. Full
+server definitions in a project file (extra upstreams for a project) aren't supported
+yet and are reported. Schema:
 [`docs/schemas/mcp-combiner.project.schema.json`](docs/schemas/mcp-combiner.project.schema.json).
-`.mcp-companion.json` (the Neovim plugin's old name) is still read, with a notice.
+
+**Checking what applies.** `mcp-combiner project show --dir <folder>` prints the files
+found and what they add up to, with any warnings;
+`mcp-combiner session status --token <chat token>` shows what the combiner applies to a
+chat, including its effective `sampling`.
+
+`.mcp-companion.json` (the Neovim plugin's old name, with keys `allowed_servers`,
+`disabled_servers` and `adapters`) is still read, with a one-time notice per file.
+Rename it to `.mcp-combiner.json` and convert the keys: `allowed_servers` →
+`onlyServers`, `disabled_servers` → `servers.<name>.disabled`, `adapters` → `clients`.
 
 ### isolate — per-chat sessions
 

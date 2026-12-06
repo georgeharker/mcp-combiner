@@ -36,6 +36,15 @@ Or install it: `uv pip install mcp-combiner` (PyPI), or from the repo subdir
 mcp-combiner --config /path/to/servers.json --port 9741
 ```
 
+## Sampling policy and project files
+
+Top-level `"sampling"` in `servers.json` (`"yes"` / `"ask"` / `"no"`, default `"ask"`)
+decides whether upstreams may ask a chat's client to run its model, and
+`"projectFiles"` names the per-project files (default `.mcp-combiner.json`) clients
+read to narrow it, and switch servers off, for one chat.
+`mcp-combiner project show|apply` reads them from the command line. Full reference:
+[Sampling and project files](https://github.com/georgeharker/mcp-combiner#sampling-and-project-files).
+
 ## Interactive resource host (mcp-app widgets)
 
 The combiner serves interactive widget resources itself: open

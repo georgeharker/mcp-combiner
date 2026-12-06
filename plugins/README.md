@@ -198,6 +198,32 @@ tools; the combiner log shows the attach.
 `$MCP_COMPANION_COMBINER_URL` (host-owned) or `PI_MCP_COMBINER_MANAGE=false` →
 instructions-only.
 
+## Project files and sampling
+
+Every plugin applies the chat's **project files** (`.mcp-combiner.json`, or the names
+in the combiner's `"projectFiles"`) for its chat: servers off or on, and the project's
+sampling setting, merged from every file walked up from the chat's folder. The
+combiner enforces it for that chat only. The rules, and the folder each client starts
+from, are in the README's
+[Sampling and project files](../README.md#sampling-and-project-files).
+
+| plugin | how | chat folder |
+| ------ | --- | ----------- |
+| Claude Code | the SessionStart hook runs `mcp-combiner project apply` in the background (client name `claude-code`) | the hook's `cwd` |
+| OpenCode | the plugin runs `mcp-combiner project apply` in the background (client name `opencode`) | OpenCode's `directory` |
+| Pi | in the extension at every session start (client name `pi`) | the session's folder |
+
+Under a host (a chat launched by Neovim, say), the plugin leaves this to the host, which
+owns the chat. The background runs log to
+`$XDG_STATE_HOME/mcp-combiner/project-apply.log`; `mcp-combiner project show --dir
+<folder>` shows what a folder's files add up to.
+
+**Sampling** (an upstream asking the client's model to generate text) is the
+combiner's policy (`"sampling"` in `servers.json`, narrowed per project). The Pi
+extension answers it, with confirmation dialogs under `"ask"` (see its
+[README](./pi/README.md#sampling)). A client whose MCP client doesn't support
+sampling has the request refused with a clear error to the upstream.
+
 ## Skills
 
 Servers that publish a skill (svg-mcp's `svg-authoring`, cribsheet's `crib-memory`, …)
