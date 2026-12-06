@@ -580,6 +580,15 @@ def register_routes(
         except Exception:
             return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
 
+        # Validate the sampling setting before anything is written, so a bad
+        # value can't leave the rest of the request half-applied.
+        new_sampling: sampling_policy.SamplingPolicy | None = None
+        if body.get("sampling") is not None:
+            try:
+                new_sampling = sampling_policy.parse_sampling(body["sampling"])
+            except ValueError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+
         # Resolve to a disabled set using the same logic as manage_session_filter
         enable_server = body.get("enable")
         disable_server = body.get("disable")
@@ -625,15 +634,10 @@ def register_routes(
         # The chat's project sampling setting (its client walked the project
         # files): stored as sent, applied as the narrower of it and the root.
         if "sampling" in body:
-            if body["sampling"] is None:
+            if new_sampling is None:
                 RUNTIME.sessions.token_sampling.pop(token, None)
             else:
-                try:
-                    RUNTIME.sessions.token_sampling[token] = sampling_policy.parse_sampling(
-                        body["sampling"]
-                    )
-                except ValueError as e:
-                    return JSONResponse({"error": str(e)}, status_code=400)
+                RUNTIME.sessions.token_sampling[token] = new_sampling
         await chatcollections.reconcile()
         await _notify_token_sessions()
         logger.info(

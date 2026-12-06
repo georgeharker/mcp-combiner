@@ -169,9 +169,14 @@ class TestRoutes:
         client.post("/sessions/token/chat-r/filter", json={"sampling": "no"})
         assert client.get("/sessions/token/chat-r/filter").json()["sampling"]["mode"] == "no"
 
-    def test_bad_sampling_is_a_400(self, client: TestClient) -> None:
-        resp = client.post("/sessions/token/chat-p/filter", json={"sampling": "maybe"})
+    def test_bad_sampling_is_a_400_and_changes_nothing(self, client: TestClient) -> None:
+        resp = client.post(
+            "/sessions/token/chat-p/filter",
+            json={"sampling": "maybe", "disabled_servers": ["everything"]},
+        )
         assert resp.status_code == 400
+        # The request's other fields weren't applied either.
+        assert client.get("/sessions/token/chat-p/filter").json()["disabled_servers"] == []
 
     def test_delete_clears_it(self, client: TestClient) -> None:
         client.post("/sessions/token/chat-p/filter", json={"sampling": "no"})
