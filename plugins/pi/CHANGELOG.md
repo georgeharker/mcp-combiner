@@ -6,6 +6,14 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.28.1-dev.5] - 2026-12-06
+
+### Changed
+
+- The sampling request dialog always says whether your conversation goes to the
+  model ("WILL be included", "asked for, NOT included" with the reason, or "NOT
+  included"); without a dialog, the log says the same.
+
 ## [0.28.1-dev.4] - 2026-12-06
 
 No Pi changes; lockstep release with the combiner.

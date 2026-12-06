@@ -4,6 +4,14 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.28.1-dev.5] — 2026-12-06
+
+### Changed
+
+- When the sampling policy cuts a request's `includeContext` to `"none"`, the
+  combiner logs it and, on the handshake revision, tags the request (`_meta`
+  `com.georgeharker.mcp-combiner/contextCut`) so the client can say so.
+
 ## [0.28.1-dev.4] — 2026-12-06
 
 ### Changed
