@@ -6,6 +6,10 @@ tagged `vX.Y.Z`. The extension runs the matching mcp-combiner release, so each
 entry also summarises the combiner's changes; the full list is in
 [the combiner's changelog](https://github.com/georgeharker/mcp-combiner/blob/main/combiner/CHANGELOG.md).
 
+## [0.28.1-dev.3] - 2026-12-06
+
+No Pi changes; lockstep release with the combiner.
+
 ## [0.28.1-dev.2] - 2026-12-05
 
 ### Added
