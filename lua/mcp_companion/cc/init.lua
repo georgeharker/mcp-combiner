@@ -871,12 +871,16 @@ function M._apply_token_filter(chat)
     local project = require("mcp_companion.project")
     local sessions = require("mcp_companion.combiner.sessions")
 
-    -- Learn the combiner's project file names once (later chats use them).
-    if not M._project_files_fetched then
-        M._project_files_fetched = true
+    -- Learn the combiner's project file names (later chats use them). Asked
+    -- again on the next chat until an answer arrives (the combiner may still
+    -- be starting).
+    if not M._project_files_fetched and not M._project_files_fetching then
+        M._project_files_fetching = true
         sessions.get_project_config(function(err, data)
+            M._project_files_fetching = false
             if not err and data and type(data.projectFiles) == "table" then
                 project.set_project_files(data.projectFiles)
+                M._project_files_fetched = true
             end
         end)
     end
@@ -885,6 +889,11 @@ function M._apply_token_filter(chat)
     -- level); the combiner narrows it again by its root policy, per chat.
     local adapter_name = chat.adapter and chat.adapter.name
     local sampling = project.resolve_sampling(nil, adapter_name)
+
+    -- An allow list Neovim sends keeps the editor's own neovim_* tools (the
+    -- virtual "neovim" server isn't in the server list these lists are built
+    -- from), unless the project disables "neovim" explicitly.
+    allowed = M._keep_editor_tools(allowed, project.resolve(nil, adapter_name))
 
     -- Nothing to do if no server filter or sampling setting is needed
     if allowed == nil and sampling == nil then
@@ -916,6 +925,23 @@ function M._apply_token_filter(chat)
         -- The chat's groups follow its own tool list from here on.
         require("mcp_companion.cc.chat_tools").sync(chat)
     end)
+end
+
+--- *allowed* with the virtual ``neovim`` server added, unless it is already
+--- listed or *project_cfg* disables it; nil (no filter) stays nil.
+--- @param allowed string[]|nil
+--- @param project_cfg table|nil
+--- @return string[]|nil
+function M._keep_editor_tools(allowed, project_cfg)
+    if allowed == nil or vim.tbl_contains(allowed, "neovim") then
+        return allowed
+    end
+    if project_cfg and vim.tbl_contains(project_cfg.disabled_servers or {}, "neovim") then
+        return allowed
+    end
+    local out = vim.deepcopy(allowed)
+    table.insert(out, "neovim")
+    return out
 end
 
 --- Resolve the chat session's MCP token (works for both HTTP and ACP chats).

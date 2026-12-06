@@ -264,6 +264,27 @@ test("project adapters.<name> applies to CLI kind keyed by agent name", function
     end)
 end)
 
+-- An allow list Neovim sends keeps the editor's own neovim_* tools, unless
+-- the project disables "neovim".
+test("allow list keeps neovim", function()
+    local got = cc._keep_editor_tools({ "github" }, nil)
+    assert_eq(table.concat(got, ","), "github,neovim")
+end)
+
+test("allow list: neovim already listed is unchanged", function()
+    local got = cc._keep_editor_tools({ "neovim", "github" }, nil)
+    assert_eq(table.concat(got, ","), "neovim,github")
+end)
+
+test("allow list: a project that disables neovim keeps it out", function()
+    local got = cc._keep_editor_tools({ "github" }, { disabled_servers = { "neovim" } })
+    assert_eq(table.concat(got, ","), "github")
+end)
+
+test("no filter stays no filter", function()
+    assert_eq(cc._keep_editor_tools(nil, nil), nil)
+end)
+
 print(string.format("\n=== %d passed, %d failed ===", passed, failed))
 if failed > 0 then
     os.exit(1)

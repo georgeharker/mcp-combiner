@@ -2253,7 +2253,7 @@ shape follows the combiner's `servers.json`:
 | Field                 | Type                 | Effect |
 | --------------------- | -------------------- | ------ |
 | `servers`             | `object`             | `{ "<server>": { "disabled": true } }` hides a server. Disables **add up** across files. (Full definitions, i.e. extra upstreams per project, aren't supported yet and are reported.) |
-| `onlyServers`         | `string[]`           | Allow list: only these servers are visible (minus any disabled). **Replaces** an allow list from an outer file. List `"neovim"` to keep the editor's own `neovim_*` tools. |
+| `onlyServers`         | `string[]`           | Allow list: only these servers are visible (minus any disabled). **Replaces** an allow list from an outer file. Neovim chats keep the editor's own `neovim_*` tools unless the file disables `"neovim"`; other clients see them only if `"neovim"` is listed. |
 | `sampling`            | `"yes"`/`"ask"`/`"no"` or `{"mode", "context"}` | Whether upstreams may ask the client's model to generate text. Only **narrows** the combiner's root policy (`yes` → `ask` → `no`; context only on → off). |
 | `clients`             | `object`             | Per-client overrides, applied after the top level, with the same keys. Keys are adapter names for chats (e.g. `"moonshot-ai"`, `"claude"`, `"copilot_acp"`) or CLI agent names (e.g. `"claude_code"`). |
 | `tool_system_prompts` | `boolean`            | Neovim only: override `cc.tool_system_prompts` (default `true`) for this project. |

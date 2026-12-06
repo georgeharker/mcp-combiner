@@ -36,6 +36,9 @@ tagged `vX.Y.Z`.
 - Neovim: project files now layer (every file up the tree, not just the nearest),
   and saving or the `:MCPStatus` `p` toggle edits the nearest file only, keeping its
   other keys.
+- An allow list hides the virtual `neovim` server unless it lists it (0.28.1-dev.1).
+  Allow lists the Neovim plugin sends keep it automatically, unless the project
+  disables `"neovim"`.
 
 ## [0.28.1-dev.1] — 2026-12-05
 
