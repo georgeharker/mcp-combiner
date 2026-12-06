@@ -25,7 +25,7 @@
   "scripts": {
     "build": "node ./node_modules/typescript/bin/tsc",
     "clean": "rm -rf dist",
-    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
+    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit && node ./node_modules/typescript/bin/tsc -p test/tsconfig.json",
     "smoke": "node ./node_modules/typescript/bin/tsc && node scripts/smoke.mjs",
     "prepack": "node -e \"require('fs').copyFileSync('../../CLAUDE.md.example', './instructions.txt')\"",
     "prepublishOnly": "npm run clean && npm run build",
