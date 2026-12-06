@@ -89,6 +89,26 @@ _active: ContextVar[Call | None] = ContextVar("combiner_call_active", default=No
 _bound: ContextVar[Call | None] = ContextVar("combiner_call_bound", default=None)
 
 
+#: Calls whose own question is out to their client (by tag -> how many): the
+#: upstream side of such a call is blocked awaiting that answer, so it can't be
+#: the source of a new question (see :func:`current`).
+_awaiting: dict[str, int] = {}
+
+
+@contextlib.contextmanager
+def awaiting_answer(call: Call) -> Iterator[None]:
+    """Mark *call* as waiting for its client to answer a question."""
+    _awaiting[call.tag] = _awaiting.get(call.tag, 0) + 1
+    try:
+        yield
+    finally:
+        left = _awaiting.get(call.tag, 1) - 1
+        if left > 0:
+            _awaiting[call.tag] = left
+        else:
+            _awaiting.pop(call.tag, None)
+
+
 def active() -> Call | None:
     """The call being made from this context, if any."""
     return _active.get()
@@ -185,6 +205,12 @@ def current(server: str, chat: str | None = None, tag: str | None = None) -> Cal
         # The call has ended (or the tag isn't ours): nothing to route to.
         logger.debug("inflight: '%s' traffic tagged for a call no longer in flight", server)
         return None
+    # A call whose question is still out is blocked on it upstream, so new
+    # untagged traffic comes from another call (unless every call is waiting:
+    # then keep them all, e.g. one call asking twice at once).
+    free = [f for f in stack if f.tag not in _awaiting]
+    if free:
+        stack = free
     if chat is not None:
         stack = [f for f in stack if f.chat == chat]
     elif len({f.chat for f in stack}) > 1:
@@ -208,3 +234,4 @@ def current(server: str, chat: str | None = None, tag: str | None = None) -> Cal
 
 def reset() -> None:
     _inflight.clear()
+    _awaiting.clear()

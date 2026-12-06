@@ -69,12 +69,15 @@ async def _ask(
     # The chat's sampling policy: refused here ("no") or context cut, before
     # the client hears of it.
     request = sampling_policy.gate(request, call.token)
-    if call.era_2026:
-        held = heldcalls.held_for(call.token, call.request_id, call.tag)
-        if held is None:
-            return None
-        return await heldcalls.park(held, kind, request)
-    return await asks.ask_live(call, request)
+    from mcp_combiner import inflight
+
+    with inflight.awaiting_answer(call):
+        if call.era_2026:
+            held = heldcalls.held_for(call.token, call.request_id, call.tag)
+            if held is None:
+                return None
+            return await heldcalls.park(held, kind, request)
+        return await asks.ask_live(call, request)
 
 
 async def _roots_from_chat(connection: Any) -> mt.ListRootsResult | None:
@@ -114,7 +117,10 @@ def handlers(server: str, *, token: str | None = None, target: Any = None) -> di
         )
         if isinstance(answer, mt.CreateMessageResult | mt.CreateMessageResultWithTools):
             return answer
-        raise RuntimeError("The client did not answer the sampling request")
+        raise RuntimeError(
+            "The sampling request reached no client: the chat's call ended or was "
+            "abandoned, or it couldn't be told which chat asked (see the combiner log)"
+        )
 
     async def roots(context: Any) -> list[mt.Root]:
         answer: mt.InputResponse | None
