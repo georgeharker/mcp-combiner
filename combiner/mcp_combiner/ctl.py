@@ -18,24 +18,58 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx2
 
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE, MAX_SSE_EVENT_BYTES
+
+if TYPE_CHECKING:
+    from fastmcp import Client
 
 
 def _base_url(args: argparse.Namespace) -> str:
     if args.url:
         return str(args.url).rstrip("/")
     return f"http://{args.host}:{args.port}"
+
+
+@contextlib.asynccontextmanager
+async def _combiner_client(args: argparse.Namespace) -> AsyncIterator[Client[Any]]:
+    """A connected MCP client for the running combiner: the initialize
+    handshake, or the 2026-07-28 revision when the combiner refuses the
+    handshake (``clientProtocol: "stateless"``). ctl can't know the server's
+    setting, so it asks the way it always has and switches only on that refusal."""
+    from fastmcp import Client
+    from fastmcp.client.transports.http import StreamableHttpTransport
+
+    from mcp_combiner.upstream_era import MODERN_CLIENT_MODE
+
+    def transport() -> StreamableHttpTransport:
+        return StreamableHttpTransport(
+            f"{_base_url(args)}/mcp",
+            headers=_auth_headers(),
+            max_sse_event_size=MAX_SSE_EVENT_BYTES,
+        )
+
+    async with contextlib.AsyncExitStack() as stack:
+        try:
+            client = await stack.enter_async_context(Client(transport(), mode=CLIENT_CONNECT_MODE))
+        except Exception as e:  # noqa: BLE001 — only the stateless refusal retries
+            refused = any(marker in str(e) for marker in ("initialize is refused", "stateless"))
+            if not refused:
+                raise
+            client = await stack.enter_async_context(Client(transport(), mode=MODERN_CLIENT_MODE))
+        yield client
 
 
 def _auth_headers() -> dict[str, str]:
@@ -63,8 +97,6 @@ async def _rest(
 
 async def _call_meta(args: argparse.Namespace, tool: str, tool_args: dict[str, Any]) -> str:
     """Invoke a combiner__* meta-tool over a short-lived MCP control session."""
-    from fastmcp import Client
-    from fastmcp.client.transports.http import StreamableHttpTransport
 
     # The only bound fastmcp applies is its 300s read timeout, so a wedged
     # combiner made e.g. `restart clickup` hang for five silent minutes —
@@ -81,10 +113,7 @@ async def _call_meta(args: argparse.Namespace, tool: str, tool_args: dict[str, A
         )
         timeout = 120.0
 
-    transport = StreamableHttpTransport(
-        f"{_base_url(args)}/mcp", headers=_auth_headers(), max_sse_event_size=MAX_SSE_EVENT_BYTES
-    )
-    async with Client(transport, mode=CLIENT_CONNECT_MODE) as client:
+    async with _combiner_client(args) as client:
         try:
             result = await asyncio.wait_for(client.call_tool(tool, tool_args), timeout=timeout)
         except asyncio.TimeoutError:
@@ -106,14 +135,9 @@ async def _call_meta_outcome(
     """Like :func:`_call_meta`, but a tool error is an answer, not an
     exception: ``(failed, text, url)``. *url* is a URL elicitation's link
     (``-32042``), when the combiner answered with one."""
-    from fastmcp import Client
-    from fastmcp.client.transports.http import StreamableHttpTransport
     from mcp.shared.exceptions import MCPError
 
-    transport = StreamableHttpTransport(
-        f"{_base_url(args)}/mcp", headers=_auth_headers(), max_sse_event_size=MAX_SSE_EVENT_BYTES
-    )
-    async with Client(transport, mode=CLIENT_CONNECT_MODE) as client:
+    async with _combiner_client(args) as client:
         try:
             result = await asyncio.wait_for(
                 client.call_tool(tool, tool_args, raise_on_error=False), timeout=120.0
@@ -760,15 +784,10 @@ _STATE_GLYPH = {
 
 async def _served_skills(args: argparse.Namespace) -> tuple[list[Any], list[str]]:
     """The skills the combiner serves (a bare session: every enabled server)."""
-    from fastmcp import Client
-    from fastmcp.client.transports.http import StreamableHttpTransport
 
     from mcp_combiner import skills_sync
 
-    transport = StreamableHttpTransport(
-        f"{_base_url(args)}/mcp", headers=_auth_headers(), max_sse_event_size=MAX_SSE_EVENT_BYTES
-    )
-    async with Client(transport, mode=CLIENT_CONNECT_MODE) as client:
+    async with _combiner_client(args) as client:
         return await skills_sync.describe(client)
 
 
@@ -888,13 +907,8 @@ async def cmd_call(args: argparse.Namespace) -> int:
 
 
 async def cmd_tools(args: argparse.Namespace) -> int:
-    from fastmcp import Client
-    from fastmcp.client.transports.http import StreamableHttpTransport
 
-    transport = StreamableHttpTransport(
-        f"{_base_url(args)}/mcp", headers=_auth_headers(), max_sse_event_size=MAX_SSE_EVENT_BYTES
-    )
-    async with Client(transport, mode=CLIENT_CONNECT_MODE) as client:
+    async with _combiner_client(args) as client:
         tools = await client.list_tools()
     if args.json:
         _emit(args, [{"name": t.name, "description": t.description} for t in tools])
@@ -907,8 +921,6 @@ async def cmd_tools(args: argparse.Namespace) -> int:
 async def cmd_skills(args: argparse.Namespace) -> int:
     """``skills sync|status``: install the enabled servers' skills into the
     clients' skill directories (docs/designs/skills-distribution.md)."""
-    from fastmcp import Client
-    from fastmcp.client.transports.http import StreamableHttpTransport
 
     from mcp_combiner import skills_sync
 
@@ -962,10 +974,7 @@ async def cmd_skills(args: argparse.Namespace) -> int:
             print("    " + "   ".join(f"{t}: {state}" for t, state in r["installed"].items()))
         return 0
 
-    transport = StreamableHttpTransport(
-        f"{_base_url(args)}/mcp", headers=_auth_headers(), max_sse_event_size=MAX_SSE_EVENT_BYTES
-    )
-    async with Client(transport, mode=CLIENT_CONNECT_MODE) as client:
+    async with _combiner_client(args) as client:
         fetched, warnings = await skills_sync.fetch(client)
 
     apply = args.skills_op == "sync" and not args.dry_run

@@ -95,6 +95,15 @@ def _loopback_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {tok}"} if tok else {}
 
 
+def _loopback_mode() -> str:
+    """How the widget host connects to its own combiner: the handshake, as
+    always, unless this combiner refuses it (``clientProtocol: "stateless"``)."""
+    from mcp_combiner.era import refuses_handshake
+    from mcp_combiner.upstream_era import MODERN_CLIENT_MODE
+
+    return MODERN_CLIENT_MODE if refuses_handshake() else CLIENT_CONNECT_MODE
+
+
 async def call_as_token(
     base_origin: str, token: str, tool: str, arguments: dict[str, Any] | None
 ) -> object:
@@ -111,7 +120,7 @@ async def call_as_token(
             headers=_loopback_headers(),
             max_sse_event_size=MAX_SSE_EVENT_BYTES,
         ),
-        mode=CLIENT_CONNECT_MODE,
+        mode=_loopback_mode(),
     ) as client:
         return await client.call_tool(tool, arguments or {})
 
@@ -128,7 +137,7 @@ async def read_as_token(base_origin: str, token: str, resource_uri: str) -> obje
             headers=_loopback_headers(),
             max_sse_event_size=MAX_SSE_EVENT_BYTES,
         ),
-        mode=CLIENT_CONNECT_MODE,
+        mode=_loopback_mode(),
     ) as client:
         return await client.read_resource(resource_uri)
 
