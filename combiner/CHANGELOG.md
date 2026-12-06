@@ -4,6 +4,10 @@ All notable changes to the combiner are documented here. The version moves in
 lockstep with the rest of the repo (`scripts/bump-version.sh`); releases are
 tagged `vX.Y.Z`.
 
+## [0.28.1-dev.6] — 2026-12-06
+
+No combiner changes; lockstep release with the Pi extension.
+
 ## [0.28.1-dev.5] — 2026-12-06
 
 ### Changed
