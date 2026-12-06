@@ -31,6 +31,7 @@ from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
+from mcp_combiner import asks
 from mcp_combiner.era import CLIENT_PROTOCOL_ENV
 from mcp_combiner.runtime import CLIENT_CONNECT_MODE
 
@@ -72,16 +73,25 @@ class _User:
         self.urls: list[str] = []
         self.samples = 0
         self.roots = ROOTS
+        #: The upstream each sampling request / form ask named (_meta), in order.
+        self.servers: list[str | None] = []
+
+    def _server_of(self, params: Any) -> str | None:
+        meta = getattr(params, "meta", None) or {}
+        server = meta.get(asks.SERVER_META_KEY)
+        return server if isinstance(server, str) else None
 
     async def elicit(self, message: str, response_type: Any, params: Any, context: object) -> Any:
         if isinstance(params, mt.ElicitRequestURLParams):
             self.urls.append(params.url)
             return ElicitResult(action=self.url_action)  # type: ignore[arg-type]
         self.forms.append(message)
+        self.servers.append(self._server_of(params))
         return {"name": "Ada"}
 
     async def sample(self, messages: Any, params: Any, context: object) -> str:
         self.samples += 1
+        self.servers.append(self._server_of(params))
         return "hi there"
 
     def client(self, url: str, *, handshake: bool, **extra: Any) -> Client[Any]:
@@ -183,6 +193,7 @@ class TestHandshakeClient2026Upstream:
             text = content_text(await c.call_tool("mockup_mock__ask_sample_guard", {}))
         assert text == "sample: hi there"
         assert user.samples == 1
+        assert user.servers == ["mockup"]  # the client is told who is asking
 
     async def test_sampling_without_the_capability_fails_clearly(
         self, procs: ProcFactory, tmp_path: Path
@@ -259,6 +270,7 @@ class Test2026ClientHandshakeUpstream:
             text = content_text(await c.call_tool("mockup_mock__sample", {}))
         assert text == "sample: hi there"
         assert user.samples == 1
+        # No server name: the 2026 wire schema has no _meta on input requests.
 
     async def test_roots(self, procs: ProcFactory, tmp_path: Path) -> None:
         combiner = await self._start(procs, tmp_path)

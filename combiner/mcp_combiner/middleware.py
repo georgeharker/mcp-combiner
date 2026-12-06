@@ -758,7 +758,7 @@ class ToolProcessingMiddleware(Middleware):
                     # A 2026-era upstream asks by returning InputRequiredResult,
                     # which this handshake-era client can't take: ask it live.
                     result = await asks.drive_upstream_asks(
-                        fctx, result, lambda: call_next(context)
+                        fctx, result, lambda: call_next(context), call_server
                     )
         except NotFoundError:
             # Protocol error — wrong tool name or server disabled. Re-raise
@@ -1283,7 +1283,7 @@ async def _bridge_asks_inner(
     if not _is_2026_request(fctx):
         try:
             result = await call_next(context)
-            return await asks.drive_upstream_asks(fctx, result, lambda: call_next(context))
+            return await asks.drive_upstream_asks(fctx, result, lambda: call_next(context), server)
         except Exception:
             timed_out = asks.take_url_timeout(fctx)
             if timed_out is not None:

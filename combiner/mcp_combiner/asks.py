@@ -40,7 +40,13 @@ from fastmcp.prompts.base import InputRequiredPromptResult
 from fastmcp.resources.base import InputRequiredResourceResult
 from fastmcp.server.context import Context
 from fastmcp.tools.base import InputRequiredToolResult
+from mcp.server.validation import (
+    validate_sampling_tools,
+    validate_tool_use_result_messages,
+    wants_sampling_tools,
+)
 from mcp.shared.exceptions import UrlElicitationRequiredError
+from mcp.shared.message import ServerMessageMetadata
 
 logger = logging.getLogger("mcp-combiner")
 
@@ -132,6 +138,24 @@ def rewrap(result: object, ask: mt.InputRequiredResult) -> Any:
     return InputRequiredToolResult(ask)
 
 
+#: ``_meta`` key naming the upstream server an input request came from, on the
+#: live requests the combiner puts to handshake clients: the client can say who
+#: is asking (a sampling approval, say) instead of "a server". The 2026 wire
+#: schema has no ``_meta`` on input requests (the SDK's serializer drops it), so
+#: a 2026 client learns the asker from the tool call the ask arrived in.
+SERVER_META_KEY = "com.georgeharker.mcp-combiner/server"
+
+
+def tag_server(request: mt.InputRequest, server: str) -> mt.InputRequest:
+    """*request* with ``_meta`` naming *server* (other ``_meta`` kept)."""
+    params = request.params
+    if params is None:  # roots/list may come without params
+        params = mt.RequestParams()
+    meta = dict(params.meta or {})
+    meta[SERVER_META_KEY] = server
+    return request.model_copy(update={"params": params.model_copy(update={"meta": meta})})
+
+
 def wrap_upstream(result: R, server: str) -> R:
     """Namespace an upstream ask's ``requestState`` for a 2026 client."""
     ask = input_required_of(result)
@@ -215,34 +239,30 @@ async def ask_live(
                 related_request_id=fctx.request_id,
             )
         else:
-            answer = await session.elicit(
-                message=params.message,
-                requested_schema=params.requested_schema,
-                related_request_id=fctx.request_id,
+            # Sent whole (not via session.elicit) so its _meta, naming the
+            # upstream (tag_server), reaches the client.
+            answer = await session.send_request(
+                request,
+                mt.ElicitResult,
+                metadata=ServerMessageMetadata(related_request_id=fctx.request_id),
             )
         return mt.ElicitResult(action=answer.action, content=answer.content)
     if isinstance(request, mt.CreateMessageRequest):
         if caps is None or caps.sampling is None:
             raise _unsupported("sampling")
         p = request.params
-        common: dict[str, Any] = {
-            "messages": list(p.messages),
-            "max_tokens": p.max_tokens,
-            "system_prompt": p.system_prompt,
-            "include_context": p.include_context,
-            "temperature": p.temperature,
-            "stop_sequences": p.stop_sequences,
-            "metadata": p.metadata,
-            "model_preferences": p.model_preferences,
-            "related_request_id": fctx.request_id,
-        }
-        if p.tools is not None:
-            common["tools"] = p.tools
-            if p.tool_choice is not None:
-                common["tool_choice"] = p.tool_choice
-        sampled: (
-            mt.CreateMessageResult | mt.CreateMessageResultWithTools
-        ) = await session.create_message(**common)
+        # session.create_message's checks, then the request sent whole so its
+        # _meta (naming the upstream, see tag_server) reaches the client.
+        validate_sampling_tools(caps, p.tools, p.tool_choice)
+        validate_tool_use_result_messages(list(p.messages))
+        metadata = ServerMessageMetadata(related_request_id=fctx.request_id)
+        sampled: mt.CreateMessageResult | mt.CreateMessageResultWithTools
+        if wants_sampling_tools(p.tools, p.tool_choice):
+            sampled = await session.send_request(
+                request, mt.CreateMessageResultWithTools, metadata=metadata
+            )
+        else:
+            sampled = await session.send_request(request, mt.CreateMessageResult, metadata=metadata)
         return sampled
     if isinstance(request, mt.ListRootsRequest):
         if caps is None or caps.roots is None:
@@ -271,6 +291,7 @@ async def drive_upstream_asks(
     fctx: Context | None,
     result: R,
     rerun: Callable[[], Awaitable[R]],
+    server: str | None = None,
 ) -> R:
     """The reverse bridge: a handshake-era client, a 2026-era upstream.
 
@@ -338,7 +359,8 @@ async def drive_upstream_asks(
                     eid = accepted.get(url) if url else None
                     if url and eid is None:
                         eid = uuid.uuid4().hex
-                    response = await ask_live(fctx, request, elicitation_id=eid)
+                    shown = tag_server(request, server) if server else request
+                    response = await ask_live(fctx, shown, elicitation_id=eid)
                     if url and eid and isinstance(response, mt.ElicitResult):
                         if response.action == "accept":
                             accepted[url] = eid
@@ -460,7 +482,13 @@ async def front_ask(request: mt.InputRequest) -> mt.InputResponse:
         raise ToolError(f"The upstream asked for input more than {MAX_INPUT_ROUNDS} times")
     st.deadline, st.delay = None, 0.5
     eid = uuid.uuid4().hex if url is not None else None
-    response = await ask_live(fctx, request, elicitation_id=eid)
+    # The upstream asking is the call in flight in this request (inflight.record
+    # wraps every upstream call): name it to the client.
+    from mcp_combiner import inflight
+
+    call = inflight.active()
+    shown = tag_server(request, call.server) if call is not None else request
+    response = await ask_live(fctx, shown, elicitation_id=eid)
     if url is not None and eid is not None and isinstance(response, mt.ElicitResult):
         if response.action == "accept" and isinstance(request, mt.ElicitRequest):
             st.accepted[url] = eid

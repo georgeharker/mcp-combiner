@@ -60,7 +60,7 @@ async def _ask(
     from mcp_combiner import asks, heldcalls
 
     call = _call(server, token, meta)
-    request = _untagged(request)
+    request = asks.tag_server(_untagged(request), server)
     if call is None:
         logger.info("'%s' asked for input with no client request in flight; declining", server)
         return None
