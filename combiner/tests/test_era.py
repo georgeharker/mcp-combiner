@@ -21,6 +21,7 @@ from conftest import (
     CombinerHandle,
     MockHandle,
     ProcFactory,
+    free_port,
     http_mock_entry,
     poll_until,
     stdio_mock_entry,
@@ -135,6 +136,43 @@ async def test_listen_stream_gets_per_chat_tool_changes_only(
                 await asyncio.wait_for(anext(aiter(stream_b)), timeout=1.0)
         names = {t.name for t in await chat_a.list_tools()}
         assert not any(n.startswith("mockup_") for n in names)
+
+
+@pytest.mark.parametrize("protocol", ["auto", "stateful"])
+async def test_a_late_upstreams_tools_reach_a_connected_chat(
+    procs: ProcFactory, tmp_path: Path, protocol: str
+) -> None:
+    """A chat connected while an upstream is still down is told when that
+    upstream comes up, and its next list has the tools: no chat misses a tool
+    because its server was late. On 2026 the change arrives on the chat's
+    subscriptions/listen stream (what Claude Code and the Pi extension open);
+    on the handshake, as a notification on the session."""
+    port = free_port()
+    config = write_servers_config(tmp_path / "servers.json", {"late": http_mock_entry(port)})
+    combiner = await procs.start_combiner(
+        config, env={**FAST_TIMING_ENV, CLIENT_PROTOCOL_ENV: protocol}
+    )
+
+    seen = asyncio.Event()
+
+    class _Heard(MessageHandler):
+        async def on_tool_list_changed(self, message: Any) -> None:
+            seen.set()
+
+    async with Client(f"{combiner.mcp_url}/chat-late-0001", message_handler=_Heard()) as chat:
+        assert not any(t.name.startswith("late_") for t in await chat.list_tools())
+        on_2026 = chat.protocol_version in MODERN_PROTOCOL_VERSIONS
+        assert on_2026 == (protocol == "auto")
+        if on_2026:
+            async with listen(chat.session, tools_list_changed=True) as stream:
+                await procs.start_http_mock("late", port=port)
+                event = await asyncio.wait_for(anext(aiter(stream)), timeout=30.0)
+                assert isinstance(event, ToolsListChanged)
+        else:
+            await procs.start_http_mock("late", port=port)
+            await asyncio.wait_for(seen.wait(), timeout=30.0)
+        names = {t.name for t in await chat.list_tools()}
+    assert "late_echo" in names, sorted(names)
 
 
 class _Answer:
