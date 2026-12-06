@@ -62,6 +62,15 @@ async def _ask(
     call = _call(server, token, meta)
     request = asks.tag_server(_untagged(request), server)
     if call is None:
+        if token is None and inflight.tag_of(meta) is None and inflight.ambiguous(server):
+            # Say what fixes it: the upstream turns this into its tool's error,
+            # which is what the user sees.
+            raise RuntimeError(
+                f"'{server}' asked a question while calls from several chats were in "
+                f"flight on its shared connection, so the combiner can't tell which chat "
+                f"it is for. Set \"isolate\": true on '{server}' in the combiner's "
+                "config to give each chat its own connection."
+            )
         logger.info("'%s' asked for input with no client request in flight; declining", server)
         return None
     from mcp_combiner import sampling_policy
@@ -69,8 +78,7 @@ async def _ask(
     # The chat's sampling policy: refused here ("no") or context cut, before
     # the client hears of it.
     request = sampling_policy.gate(request, call.token)
-    from mcp_combiner import inflight
-
+    # Workaround for shared handshake upstreams (see inflight.awaiting_answer).
     with inflight.awaiting_answer(call):
         if call.era_2026:
             held = heldcalls.held_for(call.token, call.request_id, call.tag)

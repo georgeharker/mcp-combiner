@@ -92,6 +92,14 @@ _bound: ContextVar[Call | None] = ContextVar("combiner_call_bound", default=None
 #: Calls whose own question is out to their client (by tag -> how many): the
 #: upstream side of such a call is blocked awaiting that answer, so it can't be
 #: the source of a new question (see :func:`current`).
+#:
+#: WORKAROUND, not the fix. A shared handshake upstream's questions carry
+#: nothing naming their chat (stdio has no per-call stream), so routing them is
+#: inference. This only narrows the candidates, which matters most when a 2026
+#: client abandons a held question (it then lingers until the hold expires). The
+#: real fix is per-chat connections, ``"isolate": true`` on the server; exact
+#: routing comes from stream tags (HTTP) or a 2026 upstream, whose questions
+#: travel inside the call's own response.
 _awaiting: dict[str, int] = {}
 
 
@@ -207,7 +215,8 @@ def current(server: str, chat: str | None = None, tag: str | None = None) -> Cal
         return None
     # A call whose question is still out is blocked on it upstream, so new
     # untagged traffic comes from another call (unless every call is waiting:
-    # then keep them all, e.g. one call asking twice at once).
+    # then keep them all, e.g. one call asking twice at once). A workaround for
+    # shared connections; isolate: true is the fix (see _awaiting).
     free = [f for f in stack if f.tag not in _awaiting]
     if free:
         stack = free
@@ -230,6 +239,15 @@ def current(server: str, chat: str | None = None, tag: str | None = None) -> Cal
             server,
         )
     return stack[-1] if stack else None
+
+
+def ambiguous(server: str) -> bool:
+    """Whether untagged traffic from *server* (a shared connection) can't be
+    routed right now: calls from more than one chat are candidates. Used to
+    tell the user the fix (isolate: true) instead of a bare refusal."""
+    stack = _inflight.get(server, [])
+    free = [f for f in stack if f.tag not in _awaiting]
+    return len({f.chat for f in (free or stack)}) > 1
 
 
 def reset() -> None:

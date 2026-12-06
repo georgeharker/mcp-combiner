@@ -51,3 +51,25 @@ def test_when_every_call_is_waiting_they_all_stay_candidates() -> None:
     a = _call("a")
     with inflight.record(a), inflight.awaiting_answer(a):
         assert inflight.current("mock") is a  # one call asking twice at once
+
+
+def test_ambiguous_names_the_unroutable_case() -> None:
+    a, b = _call("a"), _call("b")
+    with inflight.record(a), inflight.record(b):
+        assert inflight.ambiguous("mock")
+        with inflight.awaiting_answer(a):
+            assert not inflight.ambiguous("mock")  # only b is a candidate
+
+
+async def test_an_unroutable_question_tells_the_user_to_isolate() -> None:
+    import mcp.types as mt
+
+    from mcp_combiner import upstream_clients
+
+    a, b = _call("a"), _call("b")
+    request = mt.CreateMessageRequest(
+        params=mt.CreateMessageRequestParams(messages=[], max_tokens=1)
+    )
+    with inflight.record(a), inflight.record(b):
+        with pytest.raises(RuntimeError, match='"isolate": true'):
+            await upstream_clients._ask("mock", None, "sample", request)

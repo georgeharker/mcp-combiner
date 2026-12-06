@@ -15,6 +15,15 @@ tagged `vX.Y.Z`.
   when the file changes that collection's `enabled` or that server's
   `disabled`. They used to be lost on every reload and restart.
 
+### Fixed
+
+- A shared handshake upstream (no `isolate`) asking a question while calls from
+  several chats are in flight now fails with an error saying to set
+  `"isolate": true` on that server, instead of a bare refusal. A call whose own
+  question is still out to its client no longer counts as a candidate, so a
+  question abandoned by a 2026 client doesn't block every other chat on that
+  server until it expires (a workaround; `isolate` is the fix).
+
 ## [0.28.1-dev.3] — 2026-12-06
 
 ### Added
