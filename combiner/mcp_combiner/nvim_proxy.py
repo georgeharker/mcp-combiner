@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -52,7 +53,12 @@ _NVIM_INSTANCE_DESC = (
 # --- Routing tables ---
 # session_id -> token: keyed by context.fastmcp_context.session_id (the id the
 # tool middleware sees), recovered from the X-MCP-Combiner-Session header.
-_session_tokens: dict[str, str] = {}
+# Bounded, least recently seen dropped first: on the 2026 revision every request
+# is its own session id, so an unbounded map grew by one entry per request
+# forever. A live handshake session is re-recorded on every request it makes
+# (record_session_token), so it stays at the fresh end.
+_session_tokens: OrderedDict[str, str] = OrderedDict()
+_SESSION_TOKENS_MAX = 4096
 # token -> instance_id: a chat (token) is bound to one editor via POST /neovim/bind.
 _token_instances: dict[str, str] = {}
 # The back-channel into live Neovim instances (lazily created).
@@ -80,7 +86,10 @@ def record_session_token(session_id: str | None) -> None:
     arrives via the X-MCP-Combiner-Session header — sent by the client directly,
     or injected from the /mcp/<token> URL by TokenRewriteMiddleware.
     """
-    if not session_id or session_id in _session_tokens:
+    if not session_id:
+        return
+    if session_id in _session_tokens:
+        _session_tokens.move_to_end(session_id)
         return
     from fastmcp.server.dependencies import get_http_headers
 
@@ -88,6 +97,8 @@ def record_session_token(session_id: str | None) -> None:
     token = headers.get("x-mcp-combiner-session")
     if token:
         _session_tokens[session_id] = token
+        while len(_session_tokens) > _SESSION_TOKENS_MAX:
+            _session_tokens.popitem(last=False)
 
 
 def snapshot_routing() -> tuple[dict[str, str], dict[str, Any]]:
