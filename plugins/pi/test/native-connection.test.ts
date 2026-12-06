@@ -270,6 +270,49 @@ describe("offers2026 (the extension's auto protocol)", () => {
         } finally {
             server.close()
         }
-        expect(await offers2026(new URL("http://127.0.0.1:1/mcp/x"), undefined, 500)).toBe(false)
+        // Nothing listening: no answer, not "no" (the caller asks again later).
+        expect(await offers2026(new URL("http://127.0.0.1:1/mcp/x"), undefined, 500)).toBeUndefined()
+    })
+
+    it("tells a refusal (definite) from a failure (ask again)", async () => {
+        const { createServer } = await import("node:http")
+        type Req = import("node:http").IncomingMessage
+        type Res = import("node:http").ServerResponse
+        const { offers2026 } = await import("../src/native/combiner-connection.js")
+        let status = 503
+        const server = createServer((req: Req, res: Res) => {
+            req.resume()
+            req.on("end", () => {
+                res.statusCode = status
+                res.end("")
+            })
+        })
+        await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+        const url = new URL(`http://127.0.0.1:${(server.address() as { port: number }).port}/mcp/t`)
+        try {
+            expect(await offers2026(url, undefined)).toBeUndefined() // 503
+            status = 401
+            expect(await offers2026(url, undefined)).toBeUndefined()
+            status = 404 // an old combiner: discover isn't there
+            expect(await offers2026(url, undefined)).toBe(false)
+        } finally {
+            server.close()
+        }
+    })
+
+    it("pickProtocol remembers only a definite answer", async () => {
+        const conn = makeConnection(new FakeCombiner(() => ({ result: {} })))
+        const answers: (boolean | undefined)[] = [undefined, true]
+        let probes = 0
+        conn.probe = async () => {
+            probes++
+            return answers.shift()
+        }
+        const pick = (conn as unknown as { pickProtocol(u: URL, b?: string): Promise<string> }).pickProtocol.bind(conn)
+        const url = new URL("http://127.0.0.1:9741/mcp/t")
+        expect(await pick(url)).toBe("auto") // not listening yet: handshake for now
+        expect(await pick(url)).toBe("2026-07-28") // asked again: it offers 2026
+        expect(await pick(url)).toBe("2026-07-28") // remembered
+        expect(probes).toBe(2)
     })
 })

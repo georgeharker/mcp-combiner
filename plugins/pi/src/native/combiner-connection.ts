@@ -205,9 +205,16 @@ export function logMessageText(params: unknown): string | undefined {
 }
 
 /** Whether the MCP server at *url* offers the 2026-07-28 revision: one
- *  `server/discover` POST, bounded by *timeoutMs*. False on any error, a refusal,
- *  or an empty `supportedVersions` (a combiner offering only the handshake). */
-export async function offers2026(url: URL, bearer: string | undefined, timeoutMs = 3_000): Promise<boolean> {
+ *  `server/discover` POST, bounded by *timeoutMs*. A definite answer only when the
+ *  server answered: true when it lists 2026-07-28, false when it refuses discover
+ *  (4xx other than 401/403/408/429) or lists only the handshake. `undefined` when
+ *  it couldn't say (not listening yet, a timeout, auth, a 5xx, an unreadable
+ *  body): the caller asks again later instead of remembering "no". */
+export async function offers2026(
+    url: URL,
+    bearer: string | undefined,
+    timeoutMs = 3_000,
+): Promise<boolean | undefined> {
     try {
         const r = await fetch(url, {
             method: "POST",
@@ -233,17 +240,29 @@ export async function offers2026(url: URL, bearer: string | undefined, timeoutMs
             }),
             signal: AbortSignal.timeout(timeoutMs),
         })
-        if (!r.ok) return false
+        if (!r.ok) {
+            const transient = r.status >= 500 || [401, 403, 408, 429].includes(r.status)
+            return transient ? undefined : false
+        }
         const text = await r.text()
         // A JSON body, or SSE ("data: {...}" lines).
         const json = text.trimStart().startsWith("{")
             ? text
             : text.split("\n").find((l) => l.startsWith("data:"))?.slice(5) ?? ""
         const versions = (JSON.parse(json) as { result?: { supportedVersions?: unknown } }).result?.supportedVersions
-        return Array.isArray(versions) && versions.includes("2026-07-28")
+        if (!Array.isArray(versions)) return undefined
+        return versions.includes("2026-07-28")
     } catch {
-        return false
+        return undefined
     }
+}
+
+/** A failure that says nothing about the protocol (the network, a timeout,
+ *  auth): no reason to stop trying 2026-07-28 with this combiner. */
+function isTransientFailure(e: unknown): boolean {
+    if (isConnectionRefused(e)) return true
+    const text = String(e instanceof Error ? `${e.name} ${e.message}` : e)
+    return /timeout|timed out|abort|fetch failed|ECONNRESET|socket hang up|\b(401|403|408|429|5\d\d)\b/i.test(text)
 }
 
 export function tokenedUrl(baseUrl: string, token: string): string {
@@ -413,15 +432,21 @@ export class NativeCombinerConnection implements CombinerConnection {
     /** The pi-mcp protocol mode for the next connect: "auto" asks the combiner
      *  (once per combiner URL) and picks 2026-07-28 when it is offered. */
     private discovered = new Map<string, boolean>()
+    /** Test seam: the discover probe (default offers2026). */
+    probe: ((url: URL, bearer: string | undefined) => Promise<boolean | undefined>) | undefined
 
-    /** A 2026-07-28 connect failed although the combiner answered: use the
-     *  handshake for this combiner from now on (until the config changes). */
+    /** A 2026-07-28 connect failed: retry this connect on the handshake. Only a
+     *  failure that looks like the protocol itself (not the network, a timeout or
+     *  auth) makes that stick for this combiner; otherwise 2026 is tried again
+     *  on the next connect. */
     private fallBackToHandshake(e: unknown): boolean {
         if (isConnectionRefused(e)) return false // combiner down: not a protocol problem
-        this.discovered.set(this.conn.baseUrl, false)
+        const transient = isTransientFailure(e)
+        if (!transient) this.discovered.set(this.conn.baseUrl, false)
         this.log(
             "warn",
-            `connecting with MCP 2026-07-28 failed (${e instanceof Error ? e.message : String(e)}); using the handshake`,
+            `connecting with MCP 2026-07-28 failed (${e instanceof Error ? e.message : String(e)}); using the handshake` +
+                (transient ? " for now" : ""),
         )
         return true
     }
@@ -432,7 +457,18 @@ export class NativeCombinerConnection implements CombinerConnection {
         if (mode === "stateful") return "auto" // pi-mcp's auto starts with initialize
         let offered = this.discovered.get(this.conn.baseUrl)
         if (offered === undefined) {
-            offered = this.transportFactory ? false : await offers2026(url, bearer)
+            const answer = this.probe
+                ? await this.probe(url, bearer)
+                : this.transportFactory
+                  ? false
+                  : await offers2026(url, bearer)
+            if (answer === undefined) {
+                // No definite answer (the combiner may not be listening yet):
+                // handshake for this connect, ask again on the next.
+                this.log("info", "couldn't tell whether the combiner offers MCP 2026-07-28; using the handshake for now")
+                return "auto"
+            }
+            offered = answer
             this.discovered.set(this.conn.baseUrl, offered)
             this.log("info", `combiner ${offered ? "offers" : "doesn't offer"} MCP 2026-07-28; using ${offered ? "it" : "the handshake"}`)
         }
