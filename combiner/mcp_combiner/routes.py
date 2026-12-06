@@ -176,6 +176,14 @@ def register_routes(
                     ),
                 )
             )
+        if request.query_params.get("fragment") == "1":
+            return authpages.status_fragment_response(
+                authpages.status_fragment(
+                    rows,
+                    version=_combiner_version(),
+                    uptime_s=time.time() - RUNTIME.started_at,
+                )
+            )
         return authpages.status_page(
             rows,
             version=_combiner_version(),

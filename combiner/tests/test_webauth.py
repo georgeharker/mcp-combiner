@@ -292,6 +292,21 @@ class TestStatusPage:
         assert "Sign out" not in page
         assert "Sign out" in self._page(signed_in=True)
 
+    def test_it_refreshes_in_place_not_by_reloading(self) -> None:
+        page = self._page()
+        assert "location.reload" not in page
+        assert 'id="live"' in page and "?fragment=1" in page
+        assert "visibilityState" in page  # paused while the tab is hidden
+
+    def test_the_fragment_is_the_live_part_alone(self) -> None:
+        from mcp_combiner import authpages
+
+        part = authpages.status_fragment(
+            [authpages.StatusRow("github", "ready", tools=42)], version="1", uptime_s=60
+        )
+        assert part.startswith('<p class="summary">') and "<html" not in part
+        assert "ready · 42 tools" in part
+
 
 def test_the_relay_gets_the_same_tls(tmp_path: Path) -> None:
     import argparse
@@ -571,6 +586,13 @@ class TestStatus:
             assert '<span class="name">mockup</span>' in page.text
             assert "servers up" in page.text and "Sign out" not in page.text
             assert page.headers["cache-control"] == "no-store"
+            assert "connect-src 'self'" in page.headers["content-security-policy"]
+            part = await http.get(url, params={"fragment": "1"})
+            assert part.status_code == 200 and part.text.startswith('<p class="summary">')
+            assert '<span class="name">mockup</span>' in part.text
+            assert part.headers["cache-control"] == "no-store"
+            frag_rebound = await http.get(url, params={"fragment": "1"}, headers=REBOUND)
+            assert frag_rebound.status_code == 404  # same gate as the page
             assert (await http.get(url, headers=REBOUND)).status_code == 404
             assert (await http.get(url, headers=PROXIED)).status_code == 404
             assert (await http.post(url, data={"password": "x"})).status_code == 404

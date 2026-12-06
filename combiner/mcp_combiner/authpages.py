@@ -137,7 +137,9 @@ button.link {
 """
 
 
-def _page(title: str, body: str, status: int = 200, script: str = "") -> HTMLResponse:
+def _page(
+    title: str, body: str, status: int = 200, script: str = "", *, connect_self: bool = False
+) -> HTMLResponse:
     # Scripts run under a per-response nonce, so nothing injected inline could.
     nonce = secrets.token_urlsafe(16)
     script = script.replace("<script>", f'<script nonce="{nonce}">')
@@ -157,7 +159,8 @@ def _page(title: str, body: str, status: int = 200, script: str = "") -> HTMLRes
         "X-Frame-Options": "DENY",
         "Content-Security-Policy": (
             f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; "
-            "img-src data:; form-action 'self'; frame-ancestors 'none'"
+            + ("connect-src 'self'; " if connect_self else "")
+            + "img-src data:; form-action 'self'; frame-ancestors 'none'"
         ),
     }
     return HTMLResponse(document, status_code=status, headers=headers)
@@ -381,11 +384,35 @@ _STATES = {
 }
 
 
-def status_page(
-    rows: list[StatusRow], *, version: str, uptime_s: float, signed_in: bool
-) -> HTMLResponse:
-    """The combiner at a glance (``/status``): every server's state, pending
-    authorizations, version and uptime. Refreshes itself every 20 s."""
+#: Refreshes the server list in place every 20 s while the tab is visible
+#: (one refresh on becoming visible again), and stops with a note on any
+#: failure. It used to reload the whole page every 20 s, hidden or not, which
+#: grew a long-open tab's memory.
+_STATUS_SCRIPT = """<script>(function () {
+  var live = document.getElementById("live"), note = document.getElementById("live-note");
+  var timer = null, stopped = false;
+  function stop(message) { stopped = true; clearTimeout(timer); note.textContent = message; }
+  function schedule() {
+    clearTimeout(timer);
+    if (!stopped && document.visibilityState === "visible") timer = setTimeout(tick, 20000);
+  }
+  function tick() {
+    if (stopped || document.visibilityState !== "visible") return;
+    fetch(location.pathname + "?fragment=1", { credentials: "same-origin", cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+      .then(function (html) { live.innerHTML = html; schedule(); })
+      .catch(function () { stop("Lost touch with the combiner. Reload the page to try again."); });
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") tick(); else clearTimeout(timer);
+  });
+  schedule();
+})();</script>"""
+
+
+def status_fragment(rows: list[StatusRow], *, version: str, uptime_s: float) -> str:
+    """The live part of ``/status`` (summary, version, server list): what the
+    page shows and what its refresh swaps in."""
     healthy = sum(1 for r in rows if _STATES.get(r.state, ("warn", ""))[0] == "ok")
     live = sum(1 for r in rows if r.state != "disabled")
     items = []
@@ -401,6 +428,19 @@ def status_page(
             f'<span class="name">{html.escape(row.name)}</span>'
             f'<span class="state">{detail}</span></li>'
         )
+    return (
+        f'<p class="summary">{healthy} of {live} servers up</p>'
+        f'<p class="dim">Version {html.escape(version)} · up {_uptime(uptime_s)}</p>'
+        f'<ul class="servers">{"".join(items)}</ul>'
+    )
+
+
+def status_page(
+    rows: list[StatusRow], *, version: str, uptime_s: float, signed_in: bool
+) -> HTMLResponse:
+    """The combiner at a glance (``/status``): every server's state, pending
+    authorizations, version and uptime, kept current in place (see
+    :data:`_STATUS_SCRIPT`)."""
     sign_out = (
         '<form method="post"><input type="hidden" name="action" value="sign-out">'
         '<button class="link" type="submit">Sign out</button></form>'
@@ -409,13 +449,24 @@ def status_page(
     )
     body = (
         "<h1>Status</h1>"
-        f'<p class="summary">{healthy} of {live} servers up</p>'
-        f'<p class="dim">Version {html.escape(version)} · up {_uptime(uptime_s)}</p>'
-        f'<ul class="servers">{"".join(items)}</ul>'
+        f'<div id="live">{status_fragment(rows, version=version, uptime_s=uptime_s)}</div>'
+        '<p class="dim" id="live-note" role="status"></p>'
         f'<div class="meta" style="margin-top:18px">{sign_out}</div>'
     )
-    script = "<script>setTimeout(function () { location.reload(); }, 20000);</script>"
-    return _page("Status", body, script=script)
+    return _page("Status", body, script=_STATUS_SCRIPT, connect_self=True)
+
+
+def status_fragment_response(html_text: str) -> HTMLResponse:
+    """``/status?fragment=1``: the live part alone, never cached."""
+    return HTMLResponse(
+        html_text,
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 def status_sign_in_page(error: str | None = None, status: int = 401) -> HTMLResponse:
